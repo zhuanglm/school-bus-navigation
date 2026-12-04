@@ -1,0 +1,38 @@
+{
+  "roads": {
+    "E": "EXAMPLE_ROAD_E",
+    "G": "EXAMPLE_ROAD_G",
+    "I": "EXAMPLE_ROAD_I",
+    "J": "EXAMPLE_ROAD_J",
+    "A": "EXAMPLE_ROAD_A",
+    "V": "EXAMPLE_ROAD_V",
+    "O": "EXAMPLE_ROAD_O",
+    "S": "EXAMPLE_ROAD_S",
+    "T": "EXAMPLE_ROAD_T",
+    "F": "EXAMPLE_ROAD_F"
+  },
+  "halton_road": "EXAMPLE_CONNECTOR",
+  "silicon_road": "EXAMPLE_LINK",
+  "march_road": "EXAMPLE_MAIN",
+  "labels": [
+    "Synthetic stop 1",
+    "Synthetic stop 2",
+    "Synthetic stop 3",
+    "Synthetic stop 4",
+    "Synthetic stop 5",
+    "Synthetic stop 6",
+    "Synthetic stop 7"
+  ],
+  "times": [
+    "09:00",
+    "09:01",
+    "09:02",
+    "09:03",
+    "09:04",
+    "09:05",
+    "09:06"
+  ],
+  "route": "EXAMPLE",
+  "run": "EXAMPLE.001",
+  "source_pdf": "private-sample.pdf"
+}

@@ -9,3 +9,19 @@ uploads/
 private-data/
 *.sqlite
 *.sqlite3
+
+# Server-only business inputs, generated routes and deployment backups
+prototype/data/
+prototype/output/
+prototype/scenario.json
+server-data/
+database/
+deploy/backups/
+*.db
+*.db-*
+*.sqlite-*
+*.log
+*.pdf
+*.csv
+*.geojson
+**/route.json
