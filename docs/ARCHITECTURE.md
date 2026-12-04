@@ -160,7 +160,7 @@ flowchart LR
 ### 2.8 索引
 
 - 行程身份唯一索引：（运输局、承运商、学年、区域、主线路、完整 Run、班次），全部列 `NOT NULL`。PostgreSQL 的唯一约束默认把多个空值视为互不相同，含空值的身份会被重复建成多个共享行程（[PostgreSQL 文档](https://www.postgresql.org/docs/current/ddl-constraints.html#DDL-CONSTRAINTS-UNIQUE-CONSTRAINTS)）。所以区域用“未划分”记录代替空值；如果以后某个身份字段确实需要可空，改用 `UNIQUE NULLS NOT DISTINCT`（PostgreSQL 15 起支持）。
-- 当前有效版本：`trip_versions (trip_id) WHERE state = '当前有效'` 部分唯一索引，替代 V2.0 的 `idx_five_tier_active`。
+- 当前有效版本：`trip_versions (trip_id) WHERE lifecycle_state = '当前有效'` 部分唯一索引，替代 V2.0 的 `idx_five_tier_active`。
 - 五级查询：`trips` 上（运输局、承运商、主线路）加当前有效版本的 `version_schools`（学校）。
 - 步骤顺序：`version_steps (version_id, step_seq)` 唯一。
 - 授权检查：`trip_grants (user_id, trip_id, school_year_id) WHERE revoked_at IS NULL`。
@@ -387,9 +387,9 @@ V2.0 的“先查缓存、再调用地理编码服务”和“自动继承并视
 ```json
 {
   "identity": {"trip_id": "…", "authority_code": "…", "operator_code": "…", "school_year": "2026-27",
-               "area": null, "master_route_code": "V00", "full_run_id": "SCH.001", "shift_type": "AM",
+               "area": {"code": "UNASSIGNED", "name": "未划分"}, "master_route_code": "V00", "full_run_id": "SCH.001", "shift_type": "AM",
                "schools": [{"code": "SCH", "name": "…"}]},
-  "version": {"version_id": "…", "state": "ACTIVE", "effective_from": null,
+  "version": {"version_id": "…", "content_state": "FROZEN", "lifecycle_state": "ACTIVE", "effective_from": null,
               "source_generated": {"raw": "…", "value": "…"}, "format": "voyago-route-directions/1.0.0",
               "schema_version": "1.0", "approved_by": "…", "activated_by": "…"},
   "nav_ready_segments": [{

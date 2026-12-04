@@ -37,6 +37,11 @@ def check(d):
     out = []
     for r in d['runs']:
         iss = []
+        # Parser diagnostics may contain student data. Propagate only the count,
+        # but never let numeric agreement conceal lost/unclassified source text.
+        parser_issue_count = len(r.get('issues', []))
+        if parser_issue_count:
+            iss.append(f'unresolved parser issues: {parser_issue_count}')
         stops = r['stops']
         seqs = [s['seq'] for s in stops]
         if seqs != list(range(1, len(stops) + 1)):
@@ -92,6 +97,7 @@ def check(d):
         warnings = [f'non-standard stop name at stop #{n}' for n in nonstd]
         out.append(dict(
             run=r['run'], ok=not iss, issues=iss, warnings=warnings,
+            parser_issue_count=parser_issue_count,
             stops=len(stops), steps=len(r['steps']), moves=len(moves),
             untimed_moves=sum(1 for x in moves if not x['time']),
             student_rows=nstud, riders=r['h_riders'],

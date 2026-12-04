@@ -9,7 +9,7 @@
 样本目录里按 SHA-256 识别 S1、S2，文件名不限。缺少样本或依赖时输出“未执行”并以退出码 2 结束，
 不会显示通过。只打印计数、序号和数值；含学生信息的解析结果默认不落盘。
 
-退出码：0 与报告一致；1 与报告不一致；2 未执行。
+退出码：0 无未处理解析异常且与报告一致；1 检查未通过或与报告不一致；2 未执行。
 """
 import argparse
 import hashlib
@@ -100,10 +100,15 @@ def main():
             with open(dump / f'{sid}.json', 'w') as f:
                 json.dump(d, f, indent=1, ensure_ascii=False, default=list)
         print(f'== {sid}  runs={len(d["runs"])}  parser warnings={len(d["warnings"])}')
+        # Current document-level parser warnings are unhandled source lines,
+        # not the non-blocking validation hints in validate.py. No silent waiver.
+        if d['warnings']:
+            mismatches.append((sid, 'unhandled_document_lines'))
         for r in d['runs']:
             if r['issues']:
                 print(f'  {r["run"]}: parser issues={len(r["issues"])}')
-        for x in check(d):
+        results = check(d)
+        for x in results:
             got = (x['stops'], x['steps'], x['student_rows'], x['header_distance'],
                    x['segment_sum_m'], x['deviation_m'], x['rounding_tolerance_m'])
             exp = EXPECTED.get((sid, x['run']))
@@ -118,7 +123,7 @@ def main():
                 print(f'    issue: {i}')
             if not (same and x['ok'] and x['within_rounding_tolerance']):
                 mismatches.append((sid, x['run']))
-        missing_runs = {k for k in EXPECTED if k[0] == sid} - {(sid, x['run']) for x in check(d)}
+        missing_runs = {k for k in EXPECTED if k[0] == sid} - {(sid, x['run']) for x in results}
         mismatches.extend(sorted(missing_runs))
 
     print('\n== S1 -> S2 对比（去标识化）')
@@ -126,9 +131,9 @@ def main():
         print('  ' + line)
 
     if mismatches:
-        print(f'\n结果：与报告不一致 {mismatches}')
+        print(f'\n结果：检查未通过或与报告不一致 {mismatches}')
         sys.exit(1)
-    print('\n结果：8 个 Run 均通过 11 项校验和舍入容差，与报告一致。')
+    print(f'\n结果：{len(EXPECTED)} 个 Run 无未处理解析异常，均通过 11 项校验和舍入容差，与报告一致。')
 
 
 if __name__ == '__main__':
