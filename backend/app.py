@@ -180,7 +180,7 @@ def create_app(config=None):
 
     @app.get('/<name>')
     def asset(name):
-        if name not in {'app.js','map.js','style.css'}:
+        if name not in {'app.js','map.js','login.js','style.css'}:
             return jsonify(error='not_found'),404
         return send_file(ROOT/'backend/web'/name)
 

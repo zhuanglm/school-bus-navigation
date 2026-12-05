@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 from prototype.road_geometry import meters, ordered_path, walk_distance
+from .location_quality import classify_distance
 
 ALIASES={'ST':'STREET','RD':'ROAD','DR':'DRIVE','AVE':'AVENUE','CRES':'CRESCENT','CIR':'CIRCLE','CRT':'COURT','CT':'COURT','BLVD':'BOULEVARD','LN':'LANE','PKWY':'PARKWAY','PKY':'PARKWAY','PL':'PLACE','TER':'TERRACE','TERR':'TERRACE','HWY':'HIGHWAY'}
 
@@ -390,6 +391,67 @@ class RoadMap:
             comparison.update(state='positions_differ' if delta is not None and delta>.5 else 'reference_unavailable' if delta is None else 'positions_close',route_book_coordinates=point,distance_m=round(delta,1) if delta is not None else None)
             stop['map']=dict(status='distance_inferred_candidate',coordinates=point,node=node,original_location=original,location_comparison=comparison,inference=chosen,supporting_inferences=candidates,algorithm_version='route-book-junction-distance-1',map_snapshots=self.snapshot_sources,run=run.get('run'),not_independent_validation=True,review_required=True,basis='Plan from route-book distance and DIR at a road intersection; address coordinates retained only as reference')
 
+    def refine_ambiguous_by_route(self,run,positions):
+        # Only route-book/road-intersection anchors participate; address references
+        # never decide between route-book hypotheses.
+        stops=run['stops'];steps=run['steps']
+        for index,stop in enumerate(stops):
+            location=stop['map']
+            if location.get('reason')!='route_book_candidates_disagree':continue
+            plausible=[]
+            for candidate in location.get('inference_candidates',[]):
+                attached=self.attach(candidate['coordinates'],candidate['road'],max_offset=1)
+                if not attached:continue
+                node,point,_=attached;checks=[]
+                for offset in [-1,1]:
+                    if not 0<=index+offset<len(stops):continue
+                    neighbor=stops[index+offset];anchor=neighbor['map']
+                    if 'node' not in anchor or anchor['status'] not in {'intersection_candidate','distance_inferred_candidate'}:continue
+                    left,right=(neighbor,stop) if offset<0 else (stop,neighbor)
+                    moves=[s for s in steps[positions[left['seq']]+1:positions[right['seq']]] if s['kind']=='move']
+                    roads=[]
+                    if any(m.get('dist_m') is None or self.road(m.get('road','')) is None for m in moves):continue
+                    for move in moves:
+                        road=self.road(move['road'])
+                        if not roads or roads[-1]!=road:roads.append(road)
+                    if not roads:continue
+                    try:_,length=self.path(anchor['node'],node,roads) if offset<0 else self.path(node,anchor['node'],roads)
+                    except ValueError:checks.append(dict(neighbor=neighbor['seq'],ok=False));continue
+                    expected=sum(m['dist_m'] for m in moves);rounding=0
+                    for move in moves:
+                        raw=re.match(r'([\d.]+)\s*(km|m)',move.get('dist',''))
+                        if raw:rounding+=.5*10**(-len(raw[1].split('.')[1]) if '.' in raw[1] else 0)*(1000 if raw[2]=='km' else 1)
+                    tolerance=max(20,expected*.02+rounding)
+                    checks.append(dict(neighbor=neighbor['seq'],expected_m=expected,matched_m=round(length,2),tolerance_m=round(tolerance,2),ok=abs(length-expected)<=tolerance))
+                if checks and all(c['ok'] for c in checks):plausible.append((candidate,node,point,checks))
+            unique=[]
+            for candidate in plausible:
+                if all(meters(candidate[2],old[2])>20 for old in unique):unique.append(candidate)
+            if len(unique)!=1:continue
+            candidate,node,point,checks=unique[0];comparison=dict(location['location_comparison']);reference=comparison.get('reference_coordinates')
+            delta=meters(reference,point) if reference else None
+            comparison.update(state='positions_differ' if delta is not None else 'reference_unavailable',route_book_coordinates=point,distance_m=round(delta,1) if delta is not None else None)
+            stop['map']=dict(status='distance_inferred_candidate',node=node,coordinates=point,inference=candidate,original_location=location.get('original_location'),location_comparison=comparison,review_required=True,not_independent_validation=True,adjacent_leg_evidence=checks,algorithm_version='route-book-adjacent-leg-check-1')
+
+    def ambiguous_segment_paths(self,left,right,allowed):
+        def candidates(stop):
+            location=stop['map']
+            if 'node' in location:return [(location['node'],str(stop['seq']))]
+            result=[]
+            for index,point in enumerate(location.get('location_comparison',{}).get('route_book_candidates',[])):
+                source=next((c for c in location.get('inference_candidates',[]) if meters(c['coordinates'],point)<1),None)
+                if source:
+                    attached=self.attach(point,source['road'],max_offset=1)
+                    if attached:result.append((attached[0],str(stop['seq'])+chr(97+index)))
+            return result[:8]
+        paths=[]
+        for start,from_label in candidates(left):
+            for end,to_label in candidates(right):
+                try:line,length=self.path(start,end,allowed)
+                except ValueError:continue
+                if len(line)>1:paths.append(dict(coordinates=line,distance_m=round(length,1),from_candidate=from_label,to_candidate=to_label,status='unconfirmed_alternative'))
+        return paths[:16]
+
     def infer_missing_stops(self,run,positions):
         stops=run['stops'];steps=run['steps']
         # Only original locally matched anchors are used, avoiding unbounded error accumulation.
@@ -416,7 +478,8 @@ class RoadMap:
             for candidate in candidates:
                 if all(meters(candidate['coordinates'],old['coordinates'])>20 for old in unique):unique.append(candidate)
             if len(unique)>1:
-                stop['map'].update(status='ambiguous',reason='distance_inference_disagrees',candidates=[c['coordinates'] for c in unique],inference_candidates=candidates);continue
+                reference=stop['map'].get('reference_coordinates') or stop['map'].get('building_coordinates') or stop['map'].get('coordinates')
+                stop['map'].update(status='ambiguous',reason='distance_inference_disagrees',candidates=[c['coordinates'] for c in unique],inference_candidates=candidates,location_comparison=dict(state='route_book_ambiguous',reference_coordinates=reference,route_book_candidates=[c['coordinates'] for c in unique],policy='route_book_is_plan_authority'));continue
             if not unique:continue
             chosen=unique[0];attached=self.attach(chosen['coordinates'],expected_road,max_offset=1)
             if attached:
@@ -438,14 +501,13 @@ class RoadMap:
             approach_roads=[road for road in [before,after] if road and road not in self.access_aliases.values()]
             stop['map']=self.locate(stop,access_roads,approach_roads)
         self.compare_book_locations(run,positions)
+        self.refine_ambiguous_by_route(run,positions)
         self.infer_missing_stops(run,positions)
         segments=[]
         for left,right in zip(run['stops'],run['stops'][1:]):
             segment=dict(from_stop=left['seq'],to_stop=right['seq'],status='unresolved')
             segments.append(segment)
             a=left['map'];b=right['map']
-            if not a.get('coordinates') or not b.get('coordinates'):
-                segment['reason']='stop_not_located';continue
             moves=[s for s in steps[positions[left['seq']]+1:positions[right['seq']]] if s['kind']=='move']
             allowed=[];missing=False
             for move in moves:
@@ -453,6 +515,11 @@ class RoadMap:
                 if not road:missing=True;break
                 if not allowed or allowed[-1]!=road:allowed.append(road)
             if missing or not allowed:segment['reason']='missing_road_instructions';continue
+            if not a.get('coordinates') or not b.get('coordinates'):
+                alternatives=self.ambiguous_segment_paths(left,right,allowed)
+                if alternatives:segment.update(status='ambiguous_candidate_paths',reason='station_candidates_need_review',candidate_paths=alternatives)
+                else:segment['reason']='stop_not_located'
+                continue
             # Inferred curb/school candidates may lie inside an edge. Do not fabricate a connector.
             if 'node' not in a or 'node' not in b:
                 segment['reason']='entrance_or_curb_needs_review';continue
@@ -461,6 +528,11 @@ class RoadMap:
                 if len(line)<2:raise ValueError('empty_path')
                 segment.update(status='road_order_candidate',coordinates=line,road_sequence=allowed,distance_m=round(distance,1),turns_verified=False)
             except ValueError as error:segment['reason']=str(error)
+        for stop in run['stops']:
+            comparison=stop['map'].get('location_comparison')
+            if comparison and comparison.get('distance_m') is not None:
+                level=classify_distance(comparison['distance_m']);comparison.update(classification=level,match_m=30,high_m=100)
+                if comparison['state'] in {'positions_close','positions_differ'}:comparison['state']='positions_close' if level=='match' else 'positions_differ'
         visible=[s['map']['coordinates'] for s in run['stops'] if s['map'].get('coordinates')]
         if visible:
             xmin=min(p[0] for p in visible);xmax=max(p[0] for p in visible);ymin=min(p[1] for p in visible);ymax=max(p[1] for p in visible)
@@ -468,7 +540,7 @@ class RoadMap:
             xmin-=pad_x;xmax+=pad_x;ymin-=pad_y;ymax+=pad_y
             context=[line for line in self.context if max(p[0] for p in line)>=xmin and min(p[0] for p in line)<=xmax and max(p[1] for p in line)>=ymin and min(p[1] for p in line)<=ymax]
         else:context=[]
-        run['map']=dict(status='candidate_not_approved',map_snapshots=self.snapshot_sources,segments=segments,context=context,located_stops=len(visible),total_stops=len(run['stops']),limitations=['Not all turn, bus-access or vehicle restrictions verified.','Unresolved segments are not connected by straight lines.'])
+        run['map']=dict(status='candidate_not_approved',map_snapshots=self.snapshot_sources,comparison_thresholds=dict(match_m=30,high_m=100),segments=segments,context=context,located_stops=len(visible),total_stops=len(run['stops']),limitations=['Not all turn, bus-access or vehicle restrictions verified.','Unresolved segments are not connected by straight lines.'])
 
 
 def add_maps(parsed):

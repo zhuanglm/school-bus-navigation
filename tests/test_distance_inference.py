@@ -49,6 +49,7 @@ class InferenceTests(unittest.TestCase):
         road.build(run);point=run['stops'][1]['map']
         self.assertEqual(point['status'],'ambiguous');self.assertNotIn('coordinates',point)
         self.assertNotIn('coordinates',run['map']['segments'][0])
+        self.assertEqual(len(run['map']['segments'][0]['candidate_paths']),2)
 
     def test_unnamed_school_service_geometry_is_visible_and_connected(self):
         road=self.make_map([self.node(1,-76,45),self.node(2,-75.999,45),self.node(3,-75.998,45),self.node(4,-75.997,45),self.node(5,-76,44.999),self.way(10,[1,2,3],'Main Road'),self.way(11,[5,1],'Cross Road'),self.way(20,[3,4],highway='service')],reference={'school_entrance_way':20,'stops':[{'label':'Example School Access','longitude':-75.9975,'latitude':45,'status':'distance_inferred'}]})
@@ -119,3 +120,16 @@ class InferenceTests(unittest.TestCase):
         self.assertNotIn('node',result);self.assertNotIn('coordinates',result)
         self.assertEqual(result['location_comparison']['reference_coordinates'],reference)
         self.assertEqual(result['location_comparison']['state'],'route_book_unavailable')
+
+    def test_adjacent_route_book_distances_reject_wrong_stop_candidate(self):
+        from unittest.mock import patch
+        road=self.curved_map();correct=road.nodes[2];incorrect=road.nodes[3]
+        first=meters(road.nodes[1],correct);rest=meters(correct,incorrect)+meters(incorrect,road.nodes[4])
+        run={'run':'TEST.10','stops':[dict(seq=1,name='Winding AT Start',intersection_qualifier=None),dict(seq=2,name='999 Winding'),dict(seq=3,name='Winding AT End',intersection_qualifier=None)],'steps':[dict(kind='stop',seq=1),dict(kind='move',road='Winding Road',dist_m=first,dist=str(first)+' m',dir='E'),dict(kind='stop',seq=2),dict(kind='move',road='Winding Road',dist_m=rest,dist=str(rest)+' m',dir='NE'),dict(kind='stop',seq=3)]}
+        candidates=[dict(coordinates=correct,road='WINDING ROAD',evidence=[]),dict(coordinates=incorrect,road='WINDING ROAD',evidence=[])]
+        with patch.object(road,'junction_candidates',side_effect=lambda _,stop,__:candidates if stop['seq']==2 else []):road.build(run)
+        result=run['stops'][1]['map']
+        self.assertEqual(result['status'],'distance_inferred_candidate')
+        self.assertLess(meters(result['coordinates'],correct),.01)
+        self.assertTrue(all(check['ok'] for check in result['adjacent_leg_evidence']))
+        self.assertTrue(all(segment.get('coordinates') for segment in run['map']['segments']))

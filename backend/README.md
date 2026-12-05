@@ -16,6 +16,7 @@ python -m pip install -r backend/requirements.txt
 gunicorn --workers 1 --threads 4 --bind 127.0.0.1:15051 backend.wsgi:app
 python -m unittest discover -s tests -v
 node tests/test_map_interactions.cjs
+node tests/test_login_ui.cjs
 ```
 
 API 前缀 `/school-nav/api/`：`GET health`、`POST uploads`、`GET jobs/<id>`（`X-Job-Token`）、`GET demo.pdf`。页面位于 `/school-nav/upload/`，不要直接打开本地 HTML。
@@ -27,3 +28,7 @@ API 前缀 `/school-nav/api/`：`GET health`、`POST uploads`、`GET jobs/<id>`�
 原型与上传解析共用 `prototype/road_geometry.py` 的有序道路搜索和实际几何切分方法。底图保留无名通道，并合并原论证快照与区域数据。缺失门牌可从前后原始锚点按路书距离和 DIR 生成待确认候选；当前不连续串联未经独立核对的推算锚点。候选以棕色虚线圆点区分，点开可查看推算步骤。原型继承的学校入口仍需人工确认。
 
 地理编码已返回建筑物中心时也执行路书位置比较；弹窗显示地图参考点、路书候选点和相距米数。红色空心点是参考位置，不参与默认选定计划停靠点；多个路书候选以小写编号显示，保持待核对。地图覆盖可追加 `osm-north.json`，保留来源快照信息；`CIR` / `PKY` 分别规范为 `CIRCLE` / `PARKWAY`。
+
+手机操作支持双指缩放、单指平移，放大范围提高到基准视图的 65536 倍。匹配容差为 ≤30 m，30–100 m 提示核对，>100 m 重点标红；仅比较来源，不自动批准。邻接道路与路书距离可排除错误候选；仍有歧义的路段以真实道路上的棕色虚线方案显示，不伪造确定路线。
+
+登录包含显示／隐藏密码。标准表单不能强制浏览器在证书错误页面保存密码；当前自签名证书仍需改为可信证书。可选免费子域名与 DNS-01，域名账号归用户所有，不把账号 Token 提交仓库。
