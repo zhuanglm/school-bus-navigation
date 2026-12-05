@@ -1,0 +1,39 @@
+'use strict';
+// Source strings always use textContent. No remote geocoder or map tiles receive rider data.
+window.routeMap=function(run,lang){
+ const labels={zh:{title:'站点与路书候选路线',summary:'已定位',missing:'未定位',candidate:'候选路线，待人工核对；转向限制和校车通行条件尚未完整验证。',gap:'无法还原的路段不会用直线连接。',empty:'当前本地地图中没有可定位站点。请核对站名及地图覆盖范围。',students:'学生列表',none:'该站没有学生明细',close:'关闭',name:'姓名',grade:'年级',school:'学校',notes:'备注',flags:'接送标记',reset:'全线',choose:'选择站点查看学生列表',source:'© OpenStreetMap contributors · ODbL',reason:'需核对',time:'计划时间'},en:{title:'Stops and route-book candidates',summary:'Located',missing:'Unlocated',candidate:'Candidate only. Turn and bus-access restrictions are not fully verified.',gap:'Unresolved legs are not joined by straight lines.',empty:'No stops located in the local map. Check names and coverage.',students:'Students',none:'No student details at this stop',close:'Close',name:'Name',grade:'Grade',school:'School',notes:'Notes',flags:'Pickup flags',reset:'Fit route',choose:'Select a stop to view students',source:'© OpenStreetMap contributors · ODbL',reason:'Review needed',time:'Scheduled time'},fr:{title:'Arrêts et tracé candidat',summary:'Localisés',missing:'Non localisés',candidate:'Tracé à vérifier. Restrictions de virage et accès des autobus non entièrement vérifiés.',gap:'Les tronçons non résolus ne sont pas reliés par des lignes droites.',empty:'Aucun arrêt localisé. Vérifier les noms et la couverture.',students:'Élèves',none:'Aucun détail élève à cet arrêt',close:'Fermer',name:'Nom',grade:'Niveau',school:'École',notes:'Remarques',flags:'Indications',reset:'Tout voir',choose:'Sélectionner un arrêt pour voir les élèves',source:'© OpenStreetMap contributors · ODbL',reason:'À vérifier',time:'Heure prévue'}}[lang];
+ const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
+ const svgNode=(tag,attrs)=>{const n=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs||{}))n.setAttribute(k,v);return n;};
+ const section=node('section',undefined,'route-map');section.append(node('h3',labels.title));
+ const mapping=run.map||{located_stops:0,total_stops:run.stops.length,segments:[],context:[]};
+ section.append(node('p',`${labels.summary}: ${mapping.located_stops}/${mapping.total_stops}. ${labels.candidate} ${labels.gap}`,'map-note'));
+ const controls=node('div',undefined,'map-controls');section.append(controls);
+ const frame=node('div',undefined,'map-frame');section.append(frame);
+ const svg=svgNode('svg',{viewBox:'0 0 900 520',role:'img','aria-label':labels.title,tabindex:'0'});frame.append(svg);
+ const popup=node('div',undefined,'map-popup');popup.hidden=true;popup.setAttribute('role','region');popup.setAttribute('aria-label',labels.students);frame.append(popup);
+ const showStop=stop=>{popup.hidden=false;popup.replaceChildren();const close=node('button','×','popup-close');close.type='button';close.setAttribute('aria-label',labels.close);close.onclick=()=>{popup.hidden=true;};popup.append(close,node('h4',`${stop.seq}. ${stop.name}`),node('p',`${labels.time}: ${stop.time||'—'} · ${stop.load??'—'}`));
+   if(!stop.students.length)popup.append(node('p',labels.none));
+   for(const student of stop.students){const box=node('div',undefined,'student-card');box.append(node('strong',student.name));box.append(node('p',`${labels.school}: ${student.school||'—'} · ${labels.grade}: ${student.grade||'—'}`));if(student.flags?.length)box.append(node('p',`${labels.flags}: ${student.flags.join(', ')}`));for(const note of student.notes||[])box.append(node('p',note,'student-note'));popup.append(box);}
+   if(!stop.map?.coordinates)popup.append(node('p',`${labels.reason}: ${stop.map?.reason||'map_unavailable'}`,'error'));
+ };
+ const points=run.stops.filter(s=>s.map?.coordinates);const locations=points.map(s=>s.map.coordinates);
+ if(locations.length){
+   const lat=locations.reduce((n,p)=>n+p[1],0)/locations.length,cos=Math.cos(lat*Math.PI/180);
+   let xmin=Math.min(...locations.map(p=>p[0]*cos)),xmax=Math.max(...locations.map(p=>p[0]*cos)),ymin=Math.min(...locations.map(p=>p[1])),ymax=Math.max(...locations.map(p=>p[1]));
+   const scale=Math.min(780/Math.max(xmax-xmin,.001),400/Math.max(ymax-ymin,.001)),cx=(xmin+xmax)/2,cy=(ymin+ymax)/2;
+   const xy=p=>[450+(p[0]*cos-cx)*scale,260-(p[1]-cy)*scale];
+   const layer=svgNode('g');svg.append(layer);
+   const line=(coords,cls)=>{const path=svgNode('polyline',{points:coords.map(p=>xy(p).join(',')).join(' '),class:cls,fill:'none','vector-effect':'non-scaling-stroke'});layer.append(path);};
+   for(const coords of mapping.context)line(coords,'context-road');
+   for(const segment of mapping.segments)if(segment.coordinates)line(segment.coordinates,'candidate-road');
+   for(const stop of points){const [x,y]=xy(stop.map.coordinates),group=svgNode('g',{class:'stop-marker',role:'button',tabindex:'0','aria-label':`${stop.seq}. ${stop.name}`});const circle=svgNode('circle',{cx:x,cy:y,r:14});const text=svgNode('text',{x,y:y+5,'text-anchor':'middle'});text.textContent=stop.seq;group.append(circle,text);group.onclick=()=>showStop(stop);group.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();showStop(stop);}};layer.append(group);}
+   const north=svgNode('text',{x:20,y:30,class:'north-label'});north.textContent='N ↑';svg.append(north);
+   let box=[0,0,900,520];const update=()=>svg.setAttribute('viewBox',box.join(' '));
+   for(const [label,factor] of [['+',.7],['−',1.4],[labels.reset,0]]){const button=node('button',label);button.type='button';button.onclick=()=>{if(!factor)box=[0,0,900,520];else{const w=box[2]*factor,h=box[3]*factor;if(w<60||w>7200)return;box=[box[0]+(box[2]-w)/2,box[1]+(box[3]-h)/2,w,h];}update();};controls.append(button);}
+   let drag=null;svg.onpointerdown=e=>{if(e.target.closest('.stop-marker'))return;drag=[e.clientX,e.clientY,...box];svg.setPointerCapture(e.pointerId);};svg.onpointermove=e=>{if(!drag)return;const rect=svg.getBoundingClientRect();box=[drag[2]-(e.clientX-drag[0])*drag[4]/rect.width,drag[3]-(e.clientY-drag[1])*drag[5]/rect.height,drag[4],drag[5]];update();};svg.onpointerup=svg.onpointercancel=()=>{drag=null;};
+ }else{const text=svgNode('text',{x:25,y:80});text.textContent=labels.empty;svg.append(text);}
+ const credit=node('a',labels.source);credit.href='https://www.openstreetmap.org/copyright';credit.target='_blank';credit.rel='noopener';section.append(credit,node('p',labels.choose,'map-note'));
+ const list=node('div',undefined,'map-stop-list');for(const stop of run.stops){const button=node('button',`${stop.seq}. ${stop.name}${stop.map?.coordinates?'':` · ${labels.missing}`}`);button.type='button';button.className=stop.map?.coordinates?'':'unlocated';button.onclick=()=>{showStop(stop);frame.scrollIntoView({behavior:'smooth',block:'nearest'});};list.append(button);}section.append(list);
+ const gaps=mapping.segments.filter(s=>!s.coordinates);if(gaps.length){const details=node('details');details.append(node('summary',`${labels.reason}: ${gaps.length}`));for(const leg of gaps)details.append(node('p',`${leg.from_stop} → ${leg.to_stop}: ${leg.reason}`));section.append(details);}
+ return section;
+};

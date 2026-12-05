@@ -1,0 +1,24 @@
+# PDF 上传解析预览（Oracle）
+
+当前云端开放真实英文 Voyago 文本型 PDF：`https://151.145.39.156:5050/school-nav/upload/`。
+需通过页面表单登录（支持密码管理器和记住设备）；临时密码只保存在服务器私有环境文件中，不进入仓库。当前采用 90 天自签名证书，浏览器首次访问会提示证书未经公共机构验证，后续应换成可信证书。
+
+真实模式需要 `REAL_UPLOADS=1`、`UPLOAD_USER`、至少 20 字符的 `UPLOAD_PASSWORD`；每次请求检查 HTTPS 和安全会话；API 兼容 Basic 登录。设置稳定的 `SESSION_SECRET`，会话 Cookie 启用 Secure、HttpOnly、SameSite=Lax；登录表单验证 CSRF，登录后的写请求核对 Origin。Nginx 流代理在现有 5050 端口区分 HTTP/HTTPS，原动态班车 HTTP 保留；HTTPS 后端只监听回环。代理必须覆盖 `X-Forwarded-Proto`。部署脚本见 `deploy/enable_real_upload.py` 和 `deploy/enable_shared_tls.py`，后者依赖 `libnginx-mod-stream`。
+
+上限 5 MB / 15 页，单进程子解析超时 30 秒。PDF 临时文件处理后删除；结果在单 worker 内存中保存，30 分钟后接口不可访问，在下次上传时清理，服务重启后丢失。任务另需随机令牌读取。当前是个人使用的共享密码预览，不包含正式账号、公司隔离、数据库、完整地图校准或批准发布功能。解析结果必须人工核对。
+
+未配置真实模式时保持精确样本校验模式。可选虚构样本下载接口仍保留，真实上传无需先下载样本。
+
+运行与验证：
+
+```sh
+python -m pip install -r backend/requirements.txt
+gunicorn --workers 1 --threads 4 --bind 127.0.0.1:15051 backend.wsgi:app
+python -m unittest discover -s tests -v
+```
+
+API 前缀 `/school-nav/api/`：`GET health`、`POST uploads`、`GET jobs/<id>`（`X-Job-Token`）、`GET demo.pdf`。页面位于 `/school-nav/upload/`，不要直接打开本地 HTML。
+
+地图、候选路线和学生弹窗操作见 [UC-002](../docs/use-cases/UC-002-route-map.md)。`MAP_DATA_DIR` 指向服务器私有 OSM 地图缓存；不要将地址、入口参考或学生结果提交仓库。地图为本地道路矢量示意，不依赖远程底图瓦片。
+
+部署地图时，将公开 OSM 区域 JSON 放为 `MAP_DATA_DIR/osm-area.json`（Overpass `out body` 道路节点，地址与学校可用 `out center`）；可选 `corridor.graphml` 扩展道路，`reference-route.json` 继承此前未批准候选。所有这些文件保留在私有数据目录。

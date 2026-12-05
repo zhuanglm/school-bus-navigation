@@ -1,0 +1,21 @@
+[Unit]
+Description=School Navigation Synthetic Upload Preview
+After=network.target
+
+[Service]
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/school-nav-upload
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/ubuntu/school-nav-upload/.venv/bin/gunicorn --workers 1 --threads 4 --timeout 45 --bind 127.0.0.1:15051 backend.wsgi:app
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,187 @@
+"""PDF parsing preview with an authenticated, TLS-only real-upload mode."""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import hmac
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from flask import Flask, jsonify, request, send_file, session, redirect, render_template_string
+from datetime import timedelta
+from .demo_pdf import demo_pdf
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def create_app(config=None):
+    app = Flask(__name__, static_folder=None)
+    app.config.update(MAX_CONTENT_LENGTH=5*1024*1024+65536,
+                      MAX_JOBS=16, JOB_TTL=1800, PARSE_TIMEOUT=30,
+                      REAL_UPLOADS=os.environ.get('REAL_UPLOADS') == '1',
+                      UPLOAD_USER=os.environ.get('UPLOAD_USER', 'raymond'),
+                      UPLOAD_PASSWORD=os.environ.get('UPLOAD_PASSWORD', ''),
+                      SECRET_KEY=os.environ.get('SESSION_SECRET') or secrets.token_hex(32),
+                      SESSION_COOKIE_NAME='school_nav_session', SESSION_COOKIE_SECURE=True,
+                      SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
+                      PERMANENT_SESSION_LIFETIME=timedelta(days=30))
+    if config:
+        app.config.update(config)
+    sample = demo_pdf()
+    demo_hash = hashlib.sha256(sample).digest()
+    jobs, lock = {}, threading.Lock()
+    executor = ThreadPoolExecutor(max_workers=1)
+    app.extensions['parse_executor'] = executor
+
+    if app.config['REAL_UPLOADS'] and len(app.config['UPLOAD_PASSWORD']) < 20:
+        raise RuntimeError('Real uploads require a strong access password')
+
+    @app.before_request
+    def protect_real_uploads():
+        if not app.config['REAL_UPLOADS']:
+            return None
+        # Nginx overwrites this header; Gunicorn binds only to loopback.
+        if request.headers.get('X-Forwarded-Proto') != 'https' and not request.is_secure:
+            return jsonify(error='https_required'), 403
+        if request.endpoint in {'login', 'login_submit', 'asset'}:
+            return None
+        if session.get('authenticated'):
+            if request.method not in {'GET','HEAD','OPTIONS'}:
+                expected = 'https://' + request.host
+                if request.headers.get('Origin') != expected:
+                    return jsonify(error='invalid_origin'), 403
+            return None
+        # Retain Basic authentication for existing API clients only.
+        auth = request.authorization
+        if (request.path.startswith('/api/') and auth and auth.type.lower() == 'basic'
+                and hmac.compare_digest((auth.username or '').encode(), app.config['UPLOAD_USER'].encode())
+                and hmac.compare_digest((auth.password or '').encode(), app.config['UPLOAD_PASSWORD'].encode())):
+            return None
+        if request.endpoint in {'index','asset'}:
+            return redirect('/school-nav/upload/login')
+        return jsonify(error='authentication_required'), 401
+
+    def login_page(error=''):
+        if 'csrf' not in session:
+            session['csrf'] = secrets.token_urlsafe(32)
+        return render_template_string((ROOT/'backend/web/login.html').read_text(),
+                                      csrf=session['csrf'], username=app.config['UPLOAD_USER'], error=error)
+
+    @app.get('/login')
+    def login():
+        return login_page()
+
+    @app.post('/login')
+    def login_submit():
+        if not session.get('csrf') or not hmac.compare_digest(request.form.get('csrf',''), session['csrf']):
+            return login_page('页面已过期，请刷新后重试。'), 400
+        if (not hmac.compare_digest(request.form.get('username','').encode(), app.config['UPLOAD_USER'].encode())
+                or not hmac.compare_digest(request.form.get('password','').encode(), app.config['UPLOAD_PASSWORD'].encode())):
+            return login_page('用户名或密码不正确。'), 401
+        session.clear()
+        session['authenticated'] = True
+        session.permanent = request.form.get('remember') == 'yes'
+        return redirect('/school-nav/upload/', code=303)
+
+    @app.post('/api/logout')
+    def logout():
+        session.clear()
+        return jsonify(status='ok')
+
+    @app.after_request
+    def headers(response):
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'"
+        return response
+
+    @app.errorhandler(413)
+    def too_large(error):
+        return jsonify(error='file_too_large'), 413
+
+    @app.get('/api/health')
+    def health():
+        return jsonify(status='ok', mode='real_pdf' if app.config['REAL_UPLOADS'] else 'synthetic_only',
+                       real_uploads_enabled=app.config['REAL_UPLOADS'])
+
+    @app.get('/api/demo.pdf')
+    def demo():
+        return send_file(BytesIO(sample), mimetype='application/pdf',
+                         download_name='synthetic-voyago.pdf', as_attachment=True)
+
+    def process(job_id, content):
+        with lock:
+            jobs[job_id]['status'] = 'parsing'
+        try:
+            with tempfile.TemporaryDirectory(prefix='school-nav-upload-') as temp:
+                path = Path(temp)/'input.pdf'
+                path.write_bytes(content)
+                path.chmod(0o600)
+                child = subprocess.run([sys.executable, '-m', 'backend.parser_worker', str(path)],
+                                       cwd=ROOT, capture_output=True,
+                                       timeout=app.config['PARSE_TIMEOUT'])
+                if child.returncode != 0 or len(child.stdout) > 8*1024*1024:
+                    result = dict(status='failed', error='parse_failed')
+                else:
+                    result = json.loads(child.stdout)
+        except subprocess.TimeoutExpired:
+            result = dict(status='failed', error='parse_timeout')
+        except Exception:
+            result = dict(status='failed', error='parse_failed')
+        with lock:
+            jobs[job_id].update(status=result['status'], result=result)
+
+    @app.post('/api/uploads')
+    def upload():
+        file = request.files.get('file')
+        if file is None:
+            return jsonify(error='file_required'), 400
+        content = file.read(5*1024*1024+1)
+        if len(content)>5*1024*1024:
+            return jsonify(error='file_too_large'), 413
+        if not content.startswith(b'%PDF-'):
+            return jsonify(error='pdf_required'), 415
+        if not app.config['REAL_UPLOADS'] and not hmac.compare_digest(hashlib.sha256(content).digest(), demo_hash):
+            return jsonify(error='synthetic_only'), 403
+        with lock:
+            now = time.monotonic()
+            stale = [key for key,value in jobs.items()
+                     if now-value['created']>app.config['JOB_TTL']
+                     and value['status'] not in {'queued','parsing'}]
+            for key in stale:
+                del jobs[key]
+            if len(jobs)>=app.config['MAX_JOBS']:
+                return jsonify(error='queue_full'), 429
+            job_id, token = secrets.token_urlsafe(24), secrets.token_urlsafe(32)
+            jobs[job_id] = dict(created=now, token=token, status='queued')
+        executor.submit(process, job_id, content)
+        return jsonify(job_id=job_id, job_token=token, status='queued'), 202
+
+    @app.get('/api/jobs/<job_id>')
+    def job(job_id):
+        with lock:
+            current=jobs.get(job_id)
+            token=request.headers.get('X-Job-Token','')
+            if current is None or not hmac.compare_digest(token,current['token']):
+                return jsonify(error='not_found'),404
+            if time.monotonic()-current['created']>app.config['JOB_TTL']:
+                return jsonify(error='expired'),410
+            return jsonify(status=current['status'], result=current.get('result'))
+
+    @app.get('/')
+    def index():
+        return send_file(ROOT/'backend/web/index.html')
+
+    @app.get('/<name>')
+    def asset(name):
+        if name not in {'app.js','map.js','style.css'}:
+            return jsonify(error='not_found'),404
+        return send_file(ROOT/'backend/web'/name)
+
+    return app
