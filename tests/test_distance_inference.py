@@ -57,7 +57,8 @@ class InferenceTests(unittest.TestCase):
         road.build(run)
         self.assertTrue(any([-75.997,45] in line for line in run['map']['context']))
         leg=run['map']['segments'][0];self.assertIn('coordinates',leg)
-        self.assertLess(meters(leg['coordinates'][-1],[-75.9975,45]),.01)
+        self.assertAlmostEqual(meters(leg['coordinates'][-2],leg['coordinates'][-1]),40,places=2)
+        self.assertTrue(run['stops'][1]['map']['original_location']['legacy_reference_rejected'])
 
     def test_background_road_crossing_view_is_not_discarded(self):
         road=self.curved_map();crossing=[[-76.1,45],[-75.9,45]];road.context.append(crossing)
@@ -133,3 +134,58 @@ class InferenceTests(unittest.TestCase):
         self.assertLess(meters(result['coordinates'],correct),.01)
         self.assertTrue(all(check['ok'] for check in result['adjacent_leg_evidence']))
         self.assertTrue(all(segment.get('coordinates') for segment in run['map']['segments']))
+
+    def parking_reference_map(self,only_parking=False):
+        elements=[self.node(1,-76,45),self.node(2,-75.999,45),self.node(3,-75.998,45),
+                  self.node(4,-75.997,45),self.node(5,-75.999,45.0005),self.node(6,-76,44.999),
+                  self.way(10,[1,2,3],'Main Road'),self.way(11,[6,1],'Cross Road')]
+        parking=self.way(20,[2,5],highway='service');parking['tags']['service']='parking_aisle';elements.append(parking)
+        if not only_parking:elements.append(self.way(21,[3,4],highway='service',oneway='yes'))
+        return self.make_map(elements,reference={'school_entrance_way':20,'stops':[dict(label='Example School ACC',longitude=-75.999,latitude=45.0005,status='distance_inferred')]})
+
+    def test_legacy_parking_point_does_not_override_current_book_stop(self):
+        road=self.parking_reference_map();distance=meters(road.nodes[1],road.nodes[3])
+        run={'run':'TEST.SCHOOL','stops':[dict(seq=1,name='Main AT Cross',intersection_qualifier=None),dict(seq=2,name='Example School ACC')],
+             'steps':[dict(kind='stop',seq=1),dict(kind='move',road='Main Road',dist_m=distance,dir='E'),
+                      dict(kind='move',road='Example School ACC',dist_m=40,dir='E',action='Continue'),dict(kind='stop',seq=2)]}
+        road.build(run);stop=run['stops'][1]['map']
+        self.assertEqual(stop['status'],'distance_inferred_candidate')
+        self.assertTrue(stop['original_location']['legacy_reference_rejected'])
+        self.assertGreater(meters(stop['coordinates'],road.nodes[5]),50)
+        self.assertAlmostEqual(meters(road.nodes[3],stop['coordinates']),40,places=2)
+        self.assertNotIn(road.nodes[5],run['map']['segments'][0]['coordinates'])
+
+    def test_school_direction_conflict_keeps_stop_pending_without_legacy_fallback(self):
+        road=self.parking_reference_map();distance=meters(road.nodes[1],road.nodes[3])
+        run={'run':'TEST.SCHOOL.CONFLICT','stops':[dict(seq=1,name='Main AT Cross',intersection_qualifier=None),dict(seq=2,name='Example School ACC')],
+             'steps':[dict(kind='stop',seq=1),dict(kind='move',road='Main Road',dist_m=distance,dir='E'),
+                      dict(kind='move',road='Example School ACC',dist_m=40,dir='W'),dict(kind='stop',seq=2)]}
+        road.build(run);stop=run['stops'][1]['map']
+        self.assertEqual(stop['status'],'school_access_pending')
+        self.assertNotIn('coordinates',stop)
+        self.assertNotIn('coordinates',run['map']['segments'][0])
+        self.assertEqual(run['map']['segments'][0]['reason'],'school_stop_or_access_not_verified')
+
+    def test_parking_only_is_not_promoted_to_school_bus_access(self):
+        road=self.parking_reference_map(only_parking=True)
+        self.assertIsNone(road.access_group(20,road.nodes[5]))
+        stop=road.locate(dict(name='Example School ACC'),['Example School ACC'],['MAIN ROAD'])
+        self.assertNotIn('coordinates',stop)
+        self.assertEqual(stop['reason'],'school_access_not_verified')
+
+    def test_school_building_center_is_context_not_stop(self):
+        school=self.node(1,-76,45);school['tags']={'amenity':'school','name':'Example School'}
+        road=self.make_map([school]);stop=road.locate(dict(name='Example School'))
+        self.assertNotIn('coordinates',stop)
+        self.assertEqual(stop['school_center_coordinates'],road.nodes[1])
+
+    def test_school_partial_route_stops_before_unverified_approach(self):
+        road=self.curved_map();road.access_aliases['CAMPUS ACCESS']='__SCHOOL_ACCESS_TEST'
+        distance=sum(meters(road.nodes[a],road.nodes[b]) for a,b in [(1,2),(2,3),(3,4)])
+        moves=[dict(road='Winding Road',dist_m=distance),dict(road='End Road',dist_m=20),dict(road='Campus Access',dist_m=30)]
+        partial=road.school_approach_prefix(1,moves)
+        self.assertEqual(partial['partial_coordinates'][-1],road.nodes[4])
+        self.assertNotIn('coordinates',partial)
+        self.assertTrue(partial['review_required'])
+        moves[0]['dist_m']=1
+        self.assertIsNone(road.school_approach_prefix(1,moves))

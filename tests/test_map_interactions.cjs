@@ -102,3 +102,11 @@ for(const [distance,level] of [[25,'match'],[80,'review'],[120,'large']]){
 run.map.segments=[{from_stop:1,to_stop:2,candidate_paths:[{coordinates:[[-76,45],[-75.99,45.01]],from_candidate:'1a',to_candidate:'2'}]}];
 assert(descendants(context.window.routeMap(run,'zh')).some(n=>n.attrs.class==='ambiguous-road'));
 console.log('PASS: 30/100 metre classifications and unconfirmed dashed road alternatives');
+const schoolPending={stops:[run.stops[0],{seq:7,name:'Example School ACC',students:[],map:{status:'school_access_pending',reason:'school_stop_distance_needed'}}],map:{located_stops:1,total_stops:2,context:[],segments:[{from_stop:1,to_stop:7,status:'partial_school_approach',reason:'school_stop_or_access_not_verified',partial_coordinates:[[-76,45],[-75.99,45.01]]}]}};
+const schoolView=context.window.routeMap(schoolPending,'zh'),schoolElements=descendants(schoolView);
+assert.equal(schoolElements.filter(e=>e.attrs.class?.includes('stop-marker')).length,1);
+assert.equal(schoolElements.filter(e=>e.attrs.class==='candidate-road partial-school-road').length,1);
+assert(schoolElements.some(e=>String(e.textContent||'').includes('不采用停车场旧坐标')));
+assert(schoolElements.some(e=>String(e.textContent||'').includes('仅显示有路书依据的校外路段')));
+assert(schoolElements.some(e=>String(e.textContent||'').includes('需核对: 1')));
+console.log('PASS: unconfirmed school stop has no guessed marker, public-road prefix remains visible and campus gap is explained');

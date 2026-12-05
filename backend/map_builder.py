@@ -65,7 +65,7 @@ class RoadMap:
             reference_data=json.loads(reference.read_text())
             self.reference_access_way=reference_data.get('school_entrance_way')
             for stop in reference_data.get('stops',[]):
-                self.known[norm(stop['label'])]=dict(coordinates=[stop['longitude'],stop['latitude']],status='previous_candidate',reference_status=stop.get('status'),basis='Previous unapproved prototype candidate; manual review required')
+                self.known[norm(re.sub(r'\bACC\b','ACCESS',stop['label'],flags=re.I))]=dict(coordinates=[stop['longitude'],stop['latitude']],status='previous_candidate',reference_status=stop.get('status'),basis='Previous unapproved prototype candidate; manual review required')
 
     def add_graphml(self,path):
         tree=ET.parse(path);ns={'g':'http://graphml.graphdrawing.org/xmlns'}
@@ -141,7 +141,7 @@ class RoadMap:
                 if source_id is not None:self.edge_sources[(source,virtual,name)]=source_id;self.edge_sources[(virtual,target,name)]=source_id
         return virtual,projected,gap
 
-    def access_group(self,way_id,point,radius=250,allow_parking=True,oneway_only=False):
+    def access_group(self,way_id,point,radius=250,allow_parking=False,oneway_only=False):
         cache_key=(way_id,allow_parking,oneway_only)
         if cache_key in self.access_groups:return self.access_groups[cache_key]
         eligible={name for name in self.service_roads if (allow_parking or self.service_subtypes.get(name)!='parking_aisle') and (not oneway_only or name in self.service_oneway)}
@@ -206,10 +206,18 @@ class RoadMap:
             return dict(status='intersection_candidate',coordinates=self.nodes[node],node=node,basis='OSM shared road node; not a confirmed stopping side')
         address=re.match(r'^(\d+[A-Z]?)\s+(.+)$',clean,re.I)
         reference=self.known.get(norm(re.sub(r'\bACC\b','ACCESS',label,flags=re.I)))
-        if reference and reference.get('reference_status')=='distance_inferred':
-            road=self.road(address.group(2)) if address else None
-            if not address and access_roads:
-                road=self.access_group(self.reference_access_way,reference['coordinates'])
+        if not address and reference:
+            # A legacy school coordinate is only a search-area hint. In particular,
+            # old parking-aisle snaps must never become current planned stops.
+            group=self.discover_school_access(reference['coordinates'],approach_roads) if access_roads else None
+            if group:
+                for alias in [label,*access_roads]:self.access_aliases[norm(alias)]=group
+                return dict(status='school_access_pending',access_road=group,
+                            reason='school_stop_distance_needed',legacy_reference_rejected=True,
+                            basis='Legacy point used only to scope road search; stop requires current route-book evidence')
+            return dict(status='unresolved',reason='school_access_not_verified',legacy_reference_rejected=True)
+        if address and reference and reference.get('reference_status')=='distance_inferred':
+            road=self.road(address.group(2))
             if road:
                 attached=self.attach(reference['coordinates'],road,max_offset=3)
                 if attached:
@@ -243,7 +251,7 @@ class RoadMap:
             if group:
                 for alias in [label,*access_roads]:self.access_aliases[norm(alias)]=group
                 return dict(status='school_access_pending',school_center_coordinates=matches[0],access_road=group,reason='school_stop_distance_needed',basis='OSM school and connected service-road component; exact stop must follow route-book distances')
-            return dict(status='school_center_candidate',coordinates=matches[0],basis='School centre only; bus entrance needs manual confirmation')
+            return dict(status='school_access_pending',school_center_coordinates=matches[0],reason='school_access_not_verified',basis='School centre is contextual only; bus entrance and stop need evidence')
         existing=self.known.get(norm(re.sub(r'\bACC\b','ACCESS',label,flags=re.I)))
         if existing:return dict(existing)
         return dict(status='unresolved',reason='address_or_school_needs_location')
@@ -279,6 +287,28 @@ class RoadMap:
         line=[]
         for _,_,_,_,coords in seq:line.extend(coords if not line else coords[1:])
         return line,sum(edge[2] for edge in seq)
+
+    def school_approach_prefix(self,start,moves,incoming=None):
+        """Keep supported public roads without inventing a campus stop or turn."""
+        if len(moves)<3:return None
+        campus=self.road(moves[-1].get('road',''))
+        if not campus or not campus.startswith('__SCHOOL_ACCESS_'):return None
+        prefix=moves[:-2];next_road=self.road(moves[-2].get('road',''));allowed=[]
+        for move in prefix:
+            road=self.road(move.get('road',''))
+            if not road or move.get('dist_m') is None:return None
+            if not allowed or allowed[-1]!=road:allowed.append(road)
+        if not next_road or next_road.startswith('__SCHOOL_ACCESS_'):return None
+        expected=sum(move['dist_m'] for move in prefix);paths=[]
+        for end in self.roads[allowed[-1]]&self.roads[next_road]:
+            try:line,length=self.path(start,end,allowed,moves=prefix,incoming=incoming)
+            except ValueError:continue
+            if len(line)>1 and abs(length-expected)<=max(20,expected*.02):paths.append((line,length))
+        if len(paths)!=1:return None
+        line,length=paths[0]
+        return dict(status='partial_school_approach',partial_coordinates=line,
+                    partial_distance_m=round(length,1),partial_ends_at='public_road_junction_before_unverified_school_approach',
+                    reason='school_stop_or_access_not_verified',review_required=True)
 
     def infer_from_anchor(self,anchor,moves,backwards=False):
         if 'node' not in anchor['map'] or not moves:return []
@@ -547,7 +577,12 @@ class RoadMap:
             if not a.get('coordinates') or not b.get('coordinates'):
                 alternatives=self.ambiguous_segment_paths(left,right,allowed,moves=moves,incoming=incoming)
                 if alternatives:segment.update(status='ambiguous_candidate_paths',reason='station_candidates_need_review',candidate_paths=alternatives)
-                else:segment['reason']='stop_not_located'
+                else:
+                    school_pending=b.get('status')=='school_access_pending' or a.get('status')=='school_access_pending'
+                    segment['reason']='school_stop_or_access_not_verified' if school_pending else 'stop_not_located'
+                    if b.get('status')=='school_access_pending' and 'node' in a:
+                        prefix=self.school_approach_prefix(a['node'],moves,incoming=incoming)
+                        if prefix:segment.update(prefix)
                 continue
             # Inferred curb/school candidates may lie inside an edge. Do not fabricate a connector.
             if 'node' not in a or 'node' not in b:
