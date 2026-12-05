@@ -36,9 +36,24 @@ window.routeMap=function(run,lang){
    const line=(coords,cls)=>{const path=svgNode('polyline',{points:coords.map(p=>xy(p).join(',')).join(' '),class:cls,fill:'none','vector-effect':'non-scaling-stroke'});layer.append(path);};
    for(const coords of mapping.context)line(coords,'context-road');
    for(const segment of mapping.segments)if(segment.coordinates)line(segment.coordinates,'candidate-road');
-   for(const stop of points){const [x,y]=xy(stop.map.coordinates),group=svgNode('g',{class:'stop-marker',role:'button',tabindex:'0','aria-label':`${stop.seq}. ${stop.name}`});const circle=svgNode('circle',{cx:x,cy:y,r:14});const text=svgNode('text',{x,y:y+5,'text-anchor':'middle'});text.textContent=stop.seq;group.append(circle,text);group.onclick=()=>showStop(stop);group.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();showStop(stop);}};layer.append(group);}
-   const north=svgNode('text',{x:20,y:30,class:'north-label'});north.textContent='N ↑';svg.append(north);
-   let box=[0,0,900,520];const update=()=>svg.setAttribute('viewBox',box.join(' '));
+   const markers=[];
+   for(const stop of points){const [x,y]=xy(stop.map.coordinates),group=svgNode('g',{class:'stop-marker',role:'button',tabindex:'0','aria-label':`${stop.seq}. ${stop.name}`});const circle=svgNode('circle',{cx:0,cy:0,r:14});const text=svgNode('text',{x:0,y:5,'text-anchor':'middle'});text.textContent=stop.seq;group.append(circle,text);group.onclick=()=>showStop(stop);group.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();showStop(stop);}};layer.append(group);markers.push({group,x,y});}
+   frame.append(node('div','N ↑','map-north'));
+   let box=[0,0,900,520];
+   const update=()=>{
+     svg.setAttribute('viewBox',box.join(' '));
+     // Counteract the complete SVG-to-screen scale, including responsive layout.
+     // Only each marker's anchor follows the map; its circle and label stay in CSS pixels.
+     const matrix=svg.getScreenCTM();if(!matrix)return;
+     const screenScale=Math.hypot(matrix.a,matrix.b);if(!screenScale)return;
+     for(const {group,x,y} of markers)group.setAttribute('transform',`translate(${x} ${y}) scale(${1/screenScale})`);
+   };
+   requestAnimationFrame(()=>{
+     if(!svg.isConnected)return;
+     update();
+     const observer=new ResizeObserver(()=>{if(!svg.isConnected){observer.disconnect();return;}update();});
+     observer.observe(svg);
+   });
    for(const [label,factor] of [['+',.7],['−',1.4],[labels.reset,0]]){const button=node('button',label);button.type='button';button.onclick=()=>{if(!factor)box=[0,0,900,520];else{const w=box[2]*factor,h=box[3]*factor;if(w<60||w>7200)return;box=[box[0]+(box[2]-w)/2,box[1]+(box[3]-h)/2,w,h];}update();};controls.append(button);}
    let drag=null;svg.onpointerdown=e=>{if(e.target.closest('.stop-marker'))return;drag=[e.clientX,e.clientY,...box];svg.setPointerCapture(e.pointerId);};svg.onpointermove=e=>{if(!drag)return;const rect=svg.getBoundingClientRect();box=[drag[2]-(e.clientX-drag[0])*drag[4]/rect.width,drag[3]-(e.clientY-drag[1])*drag[5]/rect.height,drag[4],drag[5]];update();};svg.onpointerup=svg.onpointercancel=()=>{drag=null;};
  }else{const text=svgNode('text',{x:25,y:80});text.textContent=labels.empty;svg.append(text);}

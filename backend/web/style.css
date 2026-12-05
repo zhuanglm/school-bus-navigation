@@ -7,3 +7,5 @@
 #logout{background:transparent;border:1px solid #ffffff77;font-size:14px;padding:8px 10px}header select{margin-left:auto}@media(max-width:700px){header{padding:14px;gap:10px;flex-wrap:wrap}header span{width:100%}header select{margin-left:0}}
 
 .student-alert{color:#b42318;font-weight:750}
+
+.map-north{position:absolute;left:14px;top:12px;font-size:16px;color:#193444;pointer-events:none}
