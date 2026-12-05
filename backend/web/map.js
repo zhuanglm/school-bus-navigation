@@ -1,5 +1,15 @@
 'use strict';
 // Source strings always use textContent. No remote geocoder or map tiles receive rider data.
+window.routeStudentCard=function(student,lang){
+ const labels={zh:{school:'学校',grade:'年级',flags:'接送标记'},en:{school:'School',grade:'Grade',flags:'Pickup flags'},fr:{school:'École',grade:'Niveau',flags:'Indications'}}[lang]||{school:'School',grade:'Grade',flags:'Pickup flags'};
+ const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
+ const highlight=text=>{const span=node('span');for(const part of String(text).split(/(\b(?:JK|SK|Met\s+at\s+(?:the\s+)?Bus)\b)/gi)){if(!part)continue;span.append(node('span',part,/^(?:JK|SK|Met\s+at\s+(?:the\s+)?Bus)$/i.test(part)?'student-alert':undefined));}return span;};
+ const box=node('div',undefined,'student-card');box.append(node('strong',student.name));
+ const info=node('p',`${labels.school}: ${student.school||'—'} · ${labels.grade}: `);info.append(highlight(student.grade||'—'));box.append(info);
+ if(student.flags?.length){const line=node('p',`${labels.flags}: `);student.flags.forEach((flag,index)=>{if(index)line.append(node('span',', '));const text=flag==='met_at_bus'?'* Met at Bus':flag==='bus_patroller'?'^ Bus Patroller':flag;line.append(node('span',text,flag==='met_at_bus'?'student-alert':undefined));});box.append(line);}
+ for(const note of student.notes||[]){const line=node('p',undefined,'student-note');line.append(highlight(note));box.append(line);}
+ return box;
+};
 window.routeMap=function(run,lang){
  const labels={zh:{title:'站点与路书候选路线',summary:'已定位',missing:'未定位',candidate:'候选路线，待人工核对；转向限制和校车通行条件尚未完整验证。',gap:'无法还原的路段不会用直线连接。',empty:'当前本地地图中没有可定位站点。请核对站名及地图覆盖范围。',students:'学生列表',none:'该站没有学生明细',close:'关闭',name:'姓名',grade:'年级',school:'学校',notes:'备注',flags:'接送标记',reset:'全线',choose:'选择站点查看学生列表',source:'© OpenStreetMap contributors · ODbL',reason:'需核对',time:'计划时间'},en:{title:'Stops and route-book candidates',summary:'Located',missing:'Unlocated',candidate:'Candidate only. Turn and bus-access restrictions are not fully verified.',gap:'Unresolved legs are not joined by straight lines.',empty:'No stops located in the local map. Check names and coverage.',students:'Students',none:'No student details at this stop',close:'Close',name:'Name',grade:'Grade',school:'School',notes:'Notes',flags:'Pickup flags',reset:'Fit route',choose:'Select a stop to view students',source:'© OpenStreetMap contributors · ODbL',reason:'Review needed',time:'Scheduled time'},fr:{title:'Arrêts et tracé candidat',summary:'Localisés',missing:'Non localisés',candidate:'Tracé à vérifier. Restrictions de virage et accès des autobus non entièrement vérifiés.',gap:'Les tronçons non résolus ne sont pas reliés par des lignes droites.',empty:'Aucun arrêt localisé. Vérifier les noms et la couverture.',students:'Élèves',none:'Aucun détail élève à cet arrêt',close:'Fermer',name:'Nom',grade:'Niveau',school:'École',notes:'Remarques',flags:'Indications',reset:'Tout voir',choose:'Sélectionner un arrêt pour voir les élèves',source:'© OpenStreetMap contributors · ODbL',reason:'À vérifier',time:'Heure prévue'}}[lang];
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
@@ -13,7 +23,7 @@ window.routeMap=function(run,lang){
  const popup=node('div',undefined,'map-popup');popup.hidden=true;popup.setAttribute('role','region');popup.setAttribute('aria-label',labels.students);frame.append(popup);
  const showStop=stop=>{popup.hidden=false;popup.replaceChildren();const close=node('button','×','popup-close');close.type='button';close.setAttribute('aria-label',labels.close);close.onclick=()=>{popup.hidden=true;};popup.append(close,node('h4',`${stop.seq}. ${stop.name}`),node('p',`${labels.time}: ${stop.time||'—'} · ${stop.load??'—'}`));
    if(!stop.students.length)popup.append(node('p',labels.none));
-   for(const student of stop.students){const box=node('div',undefined,'student-card');box.append(node('strong',student.name));box.append(node('p',`${labels.school}: ${student.school||'—'} · ${labels.grade}: ${student.grade||'—'}`));if(student.flags?.length)box.append(node('p',`${labels.flags}: ${student.flags.join(', ')}`));for(const note of student.notes||[])box.append(node('p',note,'student-note'));popup.append(box);}
+   for(const student of stop.students)popup.append(window.routeStudentCard(student,lang));
    if(!stop.map?.coordinates)popup.append(node('p',`${labels.reason}: ${stop.map?.reason||'map_unavailable'}`,'error'));
  };
  const points=run.stops.filter(s=>s.map?.coordinates);const locations=points.map(s=>s.map.coordinates);
