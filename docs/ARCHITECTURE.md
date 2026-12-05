@@ -335,7 +335,7 @@ V2.0 的“先查缓存、再调用地理编码服务”和“自动继承并视
 
 ### 5.1.1 车辆规划配置（PRD 5.1.1）
 
-将展示选项与规划能力分开：支持 Big Yellow、Wheelchair、Minibus、Minivan 和未知选项；独立保存 `body_type`、`wheelchair_accessible`、原文、解析值、用户确认值及依据。Wheelchair 不能直接映射为小型车或允许掉头。
+将展示选项与规划能力分开：车身类型支持 Big Yellow、Minibus、Minivan 和未知选项；Wheelchair 独立作为是／否／未知的配置，不作为第四种车型；独立保存 `body_type`、`wheelchair_accessible`、原文、解析值、用户确认值及依据。Wheelchair 不能直接映射为小型车或允许掉头。
 
 行程草稿引用可版本化的 `vehicle_routing_profile`；批准版本冻结配置快照及版本，不能因后续修改配置而静默改变历史结果。配置包含掉头策略和尽头回转条件，并预留尺寸、转弯半径、限高限重及通行限制字段；未知参数保持未知，不虚构默认物理参数。Big Yellow／未知配置保守禁止普通道路掉头；其他车型仅在能力配置和路书、道路依据均支持时放宽。
 
