@@ -189,3 +189,35 @@ class InferenceTests(unittest.TestCase):
         self.assertTrue(partial['review_required'])
         moves[0]['dist_m']=1
         self.assertIsNone(road.school_approach_prefix(1,moves))
+
+    def whole_school_approach_case(self,extra=35,wrong_turn=False):
+        school=self.node(9,-75.9996,44.9989);school['tags']={'amenity':'school','name':'Example School'}
+        road=self.make_map([self.node(1,-76,45),self.node(2,-75.999,45),self.node(3,-75.999,44.999),
+                            self.node(4,-76,44.999),self.node(5,-76,45.001),school,
+                            self.way(10,[1,2],'First Road'),self.way(11,[2,3],'Approach Road'),
+                            self.way(12,[5,1],'Cross Road'),self.way(20,[3,4],highway='service',oneway='yes')])
+        first=meters(road.nodes[1],road.nodes[2]);approach=meters(road.nodes[2],road.nodes[3])
+        run={'run':'TEST.SCHOOL.WHOLE','stops':[dict(seq=1,name='First AT Cross',intersection_qualifier=None),dict(seq=2,name='Example School ACC',students=[])],
+             'steps':[dict(kind='stop',seq=1),dict(kind='move',road='First Road',dist_m=first+extra,dir='E',action='Continue'),
+                      dict(kind='move',road='Approach Road',dist_m=approach-35,dir='S',action='Right'),
+                      dict(kind='move',road='Example School ACC',dist_m=40,dir='W',action='Left' if wrong_turn else 'Right'),dict(kind='stop',seq=2)]}
+        road.build(run)
+        return road,run
+
+    def test_whole_school_approach_retains_per_road_mismatches_for_review(self):
+        road,run=self.whole_school_approach_case();stop=run['stops'][-1]['map']
+        self.assertEqual(stop['status'],'distance_inferred_candidate')
+        self.assertTrue(stop['distance_review_required']);self.assertTrue(stop['review_required'])
+        self.assertTrue(stop['not_independent_validation'])
+        self.assertEqual(len(stop['school_approach']['distance_warnings']),2)
+        self.assertAlmostEqual(stop['school_approach']['deviation_m'],0,places=2)
+        self.assertAlmostEqual(meters(road.nodes[3],stop['coordinates']),40,places=2)
+        self.assertIn('coordinates',run['map']['segments'][0])
+
+    def test_whole_school_approach_rejects_wrong_turn_even_if_total_matches(self):
+        _,run=self.whole_school_approach_case(wrong_turn=True)
+        self.assertNotIn('coordinates',run['stops'][-1]['map'])
+
+    def test_whole_school_approach_rejects_inconsistent_total(self):
+        _,run=self.whole_school_approach_case(extra=150)
+        self.assertNotIn('coordinates',run['stops'][-1]['map'])

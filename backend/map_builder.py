@@ -256,7 +256,7 @@ class RoadMap:
         if existing:return dict(existing)
         return dict(status='unresolved',reason='address_or_school_needs_location')
 
-    def path(self,start,end,allowed,moves=None,incoming=None):
+    def path(self,start,end,allowed,moves=None,incoming=None,include_edges=False):
         # Opt-in constraints leave legacy feasibility searches unchanged. DIR is
         # an entry heading, not the chord from start to end of a curved road.
         entry_moves=[]
@@ -286,7 +286,73 @@ class RoadMap:
         seq=ordered_path(self.edges,self.roads,start,end,allowed,edge_filter=permitted if moves is not None or incoming is not None else None)
         line=[]
         for _,_,_,_,coords in seq:line.extend(coords if not line else coords[1:])
-        return line,sum(edge[2] for edge in seq)
+        return (line,sum(edge[2] for edge in seq),seq) if include_edges else (line,sum(edge[2] for edge in seq))
+
+    def infer_school_from_whole_approach(self,run,positions):
+        """Offer a reviewed campus hypothesis when per-road junction measures differ.
+
+        Never approves a distance discrepancy or substitutes a parking/building point.
+        Road order, entry headings and explicit turns are still hard constraints.
+        """
+        for previous,stop in zip(run['stops'],run['stops'][1:]):
+            original=stop['map'];campus=original.get('access_road')
+            if original.get('status')!='school_access_pending' or not campus:continue
+            anchor=previous['map']
+            if anchor.get('status') not in {'intersection_candidate','distance_inferred_candidate'} or 'node' not in anchor:continue
+            moves=[m for m in run['steps'][positions[previous['seq']]+1:positions[stop['seq']]] if m['kind']=='move']
+            if len(moves)<2 or self.road(moves[-1].get('road',''))!=campus:continue
+            if any(m.get('dist_m') is None for m in moves):continue
+            public=moves[:-1];groups=[]
+            for move in public:
+                road=self.road(move.get('road',''))
+                if not road or road.startswith('__SCHOOL_ACCESS_'):break
+                if not groups or groups[-1]['road']!=road:groups.append(dict(road=road,moves=[]))
+                groups[-1]['moves'].append(move)
+            else:
+                allowed=[g['road'] for g in groups]
+                if not allowed or len(set(allowed))!=len(allowed):continue
+                expected=sum(m['dist_m'] for m in public)
+                # Same candidate-screening tolerance as adjacent-leg matching;
+                # this is separate from the 30 m position-comparison tolerance.
+                rounding=0
+                for move in public:
+                    raw=re.match(r'([\d.]+)\s*(km|m)',move.get('dist',''))
+                    if raw:rounding+=.5*10**(-len(raw[1].split('.')[1]) if '.' in raw[1] else 0)*(1000 if raw[2]=='km' else 1)
+                tolerance=max(20,expected*.02+rounding);candidates=[]
+                for entry in self.roads[allowed[-1]]&self.roads[campus]:
+                    try:line,length,edges=self.path(anchor['node'],entry,allowed,moves=public,include_edges=True)
+                    except ValueError:continue
+                    if not line or abs(length-expected)>tolerance:continue
+                    actual=collections.defaultdict(float)
+                    for a,b,dist,name,coords in edges:actual[name]+=dist
+                    evidence=[];warnings=[]
+                    for group in groups:
+                        group_expected=sum(m['dist_m'] for m in group['moves']);delta=actual[group['road']]-group_expected
+                        evidence.append(dict(road=group['moves'][0]['road'],expected_m=round(group_expected,2),matched_m=round(actual[group['road']],2),deviation_m=round(delta,2),direction=group['moves'][0].get('dir'),step_seqs=[m.get('step_seq') for m in group['moves']]))
+                        if abs(delta)>max(15,group_expected*.08):warnings.append(evidence[-1])
+                    last=moves[-1]
+                    try:ends=walk_distance(self.edges,self.nodes,entry,campus,last['dist_m'],last.get('dir'),source_ids=self.edge_sources)
+                    except ValueError:continue
+                    for _,point,trace,_ in ends:
+                        attached=self.attach(point,campus,max_offset=1)
+                        if not attached:continue
+                        node,point,_=attached
+                        try:_,_,full_edges=self.path(anchor['node'],node,allowed+[campus],moves=moves,include_edges=True)
+                        except ValueError:continue
+                        campus_length=sum(edge[2] for edge in full_edges if edge[3]==campus)
+                        if abs(campus_length-last['dist_m'])>1:continue
+                        proof=dict(anchor_stop=previous['seq'],anchor_coordinates=anchor['coordinates'],backwards=False,
+                                   coordinates=point,road=campus,evidence=evidence+[dict(road=last['road'],expected_m=last['dist_m'],matched_m=round(campus_length,2),direction=last.get('dir'),distance_raw=last.get('dist'),step_seq=last.get('step_seq'))])
+                        approach=dict(expected_m=round(expected,2),matched_m=round(length,2),deviation_m=round(length-expected,2),tolerance_m=round(tolerance,2),entry_coordinates=self.nodes[entry],per_road=evidence,distance_warnings=warnings)
+                        if all(meters(point,c[1])>5 for c in candidates):candidates.append((node,point,proof,approach))
+                if len(candidates)!=1:continue
+                node,point,proof,approach=candidates[0]
+                stop['map']=dict(status='distance_inferred_candidate',node=node,coordinates=point,
+                                 original_location=original,inference=proof,school_approach=approach,
+                                 review_required=True,not_independent_validation=True,
+                                 distance_review_required=bool(approach['distance_warnings']),
+                                 algorithm_version='school-whole-approach-candidate-1',
+                                 basis='Route-book road sequence, explicit turns and DIR; campus distance walked on non-parking service geometry. Per-road distance differences remain unresolved review evidence.')
 
     def school_approach_prefix(self,start,moves,incoming=None):
         """Keep supported public roads without inventing a campus stop or turn."""
@@ -559,6 +625,7 @@ class RoadMap:
         self.compare_book_locations(run,positions)
         self.refine_ambiguous_by_route(run,positions)
         self.infer_missing_stops(run,positions)
+        self.infer_school_from_whole_approach(run,positions)
         segments=[]
         for left,right in zip(run['stops'],run['stops'][1:]):
             segment=dict(from_stop=left['seq'],to_stop=right['seq'],status='unresolved')

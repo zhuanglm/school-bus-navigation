@@ -13,6 +13,7 @@ window.routeStudentCard=function(student,lang){
 window.routeMap=function(run,lang){
  const labels={zh:{title:'站点与路书候选路线',summary:'已定位',missing:'未定位',candidate:'候选路线，待人工核对；转向限制和校车通行条件尚未完整验证。',gap:'无法还原的路段不会用直线连接。',empty:'当前本地地图中没有可定位站点。请核对站名及地图覆盖范围。',students:'学生列表',none:'该站没有学生明细',close:'关闭',name:'姓名',grade:'年级',school:'学校',notes:'备注',flags:'接送标记',reset:'全线',choose:'选择站点查看学生列表',source:'© OpenStreetMap contributors · ODbL',reason:'需核对',time:'计划时间'},en:{title:'Stops and route-book candidates',summary:'Located',missing:'Unlocated',candidate:'Candidate only. Turn and bus-access restrictions are not fully verified.',gap:'Unresolved legs are not joined by straight lines.',empty:'No stops located in the local map. Check names and coverage.',students:'Students',none:'No student details at this stop',close:'Close',name:'Name',grade:'Grade',school:'School',notes:'Notes',flags:'Pickup flags',reset:'Fit route',choose:'Select a stop to view students',source:'© OpenStreetMap contributors · ODbL',reason:'Review needed',time:'Scheduled time'},fr:{title:'Arrêts et tracé candidat',summary:'Localisés',missing:'Non localisés',candidate:'Tracé à vérifier. Restrictions de virage et accès des autobus non entièrement vérifiés.',gap:'Les tronçons non résolus ne sont pas reliés par des lignes droites.',empty:'Aucun arrêt localisé. Vérifier les noms et la couverture.',students:'Élèves',none:'Aucun détail élève à cet arrêt',close:'Fermer',name:'Nom',grade:'Niveau',school:'École',notes:'Remarques',flags:'Indications',reset:'Tout voir',choose:'Sélectionner un arrêt pour voir les élèves',source:'© OpenStreetMap contributors · ODbL',reason:'À vérifier',time:'Heure prévue'}}[lang];
  const schoolLabels={zh:{pending:'学校入口或校内停靠点尚未确定，不采用停车场旧坐标，也不默认停在教学楼门口。',partial:'仅显示有路书依据的校外路段；剩余学校进出与停靠位置待核对。'},en:{pending:'School access or stopping point is unconfirmed. A legacy parking point or building entrance is not used as the stop.',partial:'Only supported public-road approach is shown. The remaining school approach and stop require review.'},fr:{pending:'Accès ou arrêt scolaire non confirmé. Aucun ancien point de stationnement ni entrée du bâtiment utilisé comme arrêt.',partial:'Seule la partie étayée sur voie publique est affichée. Accès scolaire et arrêt à vérifier.'}}[lang];
+ const approachLabels={zh:{title:'学校路线为待核对候选：部分道路距离与路书不一致，不代表已确认停靠点。',book:'路书',map:'地图路网',delta:'差异',total:'校外累计距离'},en:{title:'School approach is a review candidate: some road distances differ from the route book. The stop is not confirmed.',book:'Route book',map:'Map geometry',delta:'Difference',total:'Public-road total'},fr:{title:'Accès scolaire candidat à vérifier : certaines distances diffèrent du carnet. Arrêt non confirmé.',book:'Carnet',map:'Carte',delta:'Écart',total:'Total sur voie publique'}}[lang];
  const schoolReasons=new Set(['school_stop_distance_needed','school_access_not_verified','school_stop_or_access_not_verified']);
  const reasonText=reason=>schoolReasons.has(reason)?schoolLabels.pending:reason||'map_unavailable';
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
@@ -20,6 +21,11 @@ window.routeMap=function(run,lang){
  const section=node('section',undefined,'route-map');section.append(node('h3',labels.title));
  const mapping=run.map||{located_stops:0,total_stops:run.stops.length,segments:[],context:[]};
  section.append(node('p',`${labels.summary}: ${mapping.located_stops}/${mapping.total_stops}. ${labels.candidate} ${labels.gap}`,'map-note'));
+ for(const stop of run.stops.filter(s=>s.map?.distance_review_required)){
+   const evidence=stop.map.school_approach,notice=node('details',undefined,'inference-note');notice.append(node('summary',`${stop.seq}. ${approachLabels.title}`));
+   for(const row of evidence.distance_warnings)notice.append(node('p',`${row.road}: ${approachLabels.book} ${row.expected_m} m · ${approachLabels.map} ${row.matched_m} m · ${approachLabels.delta} ${row.deviation_m} m`));
+   notice.append(node('p',`${approachLabels.total}: ${approachLabels.book} ${evidence.expected_m} m · ${approachLabels.map} ${evidence.matched_m} m · ${approachLabels.delta} ${evidence.deviation_m} m`));section.append(notice);
+ }
  const controls=node('div',undefined,'map-controls');section.append(controls);
  const frame=node('div',undefined,'map-frame');section.append(frame);
  const svg=svgNode('svg',{viewBox:'0 0 900 520',role:'img','aria-label':labels.title,tabindex:'0'});frame.append(svg);
@@ -46,6 +52,10 @@ window.routeMap=function(run,lang){
      popup.append(node('p',inferenceLabel,'inference-note'));
      const proof=stop.map.inference;
      if(proof){popup.append(node('p',`${proof.backwards?'←':'→'} ${proof.anchor_type==='turn_intersection'?proof.anchor_roads.join(' × '):'#'+proof.anchor_stop}`));for(const step of proof.evidence)popup.append(node('p',`${step.road} · ${step.distance_raw||step.expected_m+' m'} · ${step.direction||'—'}`,'inference-evidence'));}
+   }
+   if(stop.map?.school_approach){
+     const evidence=stop.map.school_approach;popup.append(node('p',approachLabels.title,'inference-note'));
+     for(const row of evidence.per_road)popup.append(node('p',`${row.road}: ${approachLabels.book} ${row.expected_m} m · ${approachLabels.map} ${row.matched_m} m · ${approachLabels.delta} ${row.deviation_m} m`));
    }
    if(!stop.students.length)popup.append(node('p',labels.none));
    for(const student of stop.students)popup.append(window.routeStudentCard(student,lang));

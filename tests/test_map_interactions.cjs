@@ -110,3 +110,11 @@ assert(schoolElements.some(e=>String(e.textContent||'').includes('不采用停�
 assert(schoolElements.some(e=>String(e.textContent||'').includes('仅显示有路书依据的校外路段')));
 assert(schoolElements.some(e=>String(e.textContent||'').includes('需核对: 1')));
 console.log('PASS: unconfirmed school stop has no guessed marker, public-road prefix remains visible and campus gap is explained');
+const schoolWithEvidence={stops:[{seq:7,name:'Example School ACC',students:[],map:{coordinates:[-76,45],status:'distance_inferred_candidate',distance_review_required:true,school_approach:{expected_m:200,matched_m:201,deviation_m:1,per_road:[{road:'Example Road',expected_m:90,matched_m:124,deviation_m:34}],distance_warnings:[{road:'Example Road',expected_m:90,matched_m:124,deviation_m:34}]}}}],map:{located_stops:1,total_stops:1,context:[],segments:[]}};
+const schoolEvidenceView=context.window.routeMap(schoolWithEvidence,'zh');
+assert(descendants(schoolEvidenceView).some(e=>String(e.textContent||'').includes('部分道路距离与路书不一致')));
+assert(descendants(schoolEvidenceView).some(e=>String(e.textContent||'').includes('路书 90 m · 地图路网 124 m')));
+const schoolMarker=descendants(schoolEvidenceView).find(e=>e.attrs.class?.startsWith('stop-marker'));
+schoolMarker.onclick();
+assert(descendants(schoolEvidenceView).some(e=>String(e.textContent||'').includes('路书 90 m · 地图路网 124 m')));
+console.log('PASS: school candidate preserves marker and exposes per-road distance mismatches rather than hiding them behind a matching total');
