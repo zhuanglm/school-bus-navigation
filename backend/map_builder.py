@@ -248,8 +248,34 @@ class RoadMap:
         if existing:return dict(existing)
         return dict(status='unresolved',reason='address_or_school_needs_location')
 
-    def path(self,start,end,allowed):
-        seq=ordered_path(self.edges,self.roads,start,end,allowed)
+    def path(self,start,end,allowed,moves=None,incoming=None):
+        # Opt-in constraints leave legacy feasibility searches unchanged. DIR is
+        # an entry heading, not the chord from start to end of a curved road.
+        entry_moves=[]
+        for move in moves or []:
+            road=self.road(move.get('road',''))
+            if not entry_moves or road!=self.road(entry_moves[-1].get('road','')):entry_moves.append(move)
+        bearings={'N':0,'NE':45,'E':90,'SE':135,'S':180,'SW':225,'W':270,'NW':315}
+        def heading(a,b):
+            return math.degrees(math.atan2((b[0]-a[0])*math.cos(a[1]*math.pi/180),b[1]-a[1]))%360
+        def permitted(previous,node,nxt,stage,previous_stage):
+            if previous_stage>=0 and nxt==previous:return False
+            a,b=self.nodes[node],self.nodes[nxt]
+            if meters(a,b)<.01:return True
+            outgoing=heading(a,b)
+            if previous_stage==stage:return True
+            move=entry_moves[stage] if stage<len(entry_moves) else {}
+            direction=move.get('dir')
+            if direction in bearings and abs((outgoing-bearings[direction]+180)%360-180)>67.5:return False
+            approach=self.nodes[previous] if previous_stage>=0 else incoming
+            if approach is not None and meters(approach,a)>.01:
+                delta=(outgoing-heading(approach,a)+180)%360-180
+                if abs(delta)>=165:return False
+                action=(move.get('action') or '').lower()
+                if 'right' in action and not 8<delta<165:return False
+                if 'left' in action and not -165<delta<-8:return False
+            return True
+        seq=ordered_path(self.edges,self.roads,start,end,allowed,edge_filter=permitted if moves is not None or incoming is not None else None)
         line=[]
         for _,_,_,_,coords in seq:line.extend(coords if not line else coords[1:])
         return line,sum(edge[2] for edge in seq)
@@ -415,7 +441,7 @@ class RoadMap:
                         road=self.road(move['road'])
                         if not roads or roads[-1]!=road:roads.append(road)
                     if not roads:continue
-                    try:_,length=self.path(anchor['node'],node,roads) if offset<0 else self.path(node,anchor['node'],roads)
+                    try:_,length=self.path(anchor['node'],node,roads,moves=moves) if offset<0 else self.path(node,anchor['node'],roads,moves=moves)
                     except ValueError:checks.append(dict(neighbor=neighbor['seq'],ok=False));continue
                     expected=sum(m['dist_m'] for m in moves);rounding=0
                     for move in moves:
@@ -433,7 +459,7 @@ class RoadMap:
             comparison.update(state='positions_differ' if delta is not None else 'reference_unavailable',route_book_coordinates=point,distance_m=round(delta,1) if delta is not None else None)
             stop['map']=dict(status='distance_inferred_candidate',node=node,coordinates=point,inference=candidate,original_location=location.get('original_location'),location_comparison=comparison,review_required=True,not_independent_validation=True,adjacent_leg_evidence=checks,algorithm_version='route-book-adjacent-leg-check-1')
 
-    def ambiguous_segment_paths(self,left,right,allowed):
+    def ambiguous_segment_paths(self,left,right,allowed,moves=None,incoming=None):
         def candidates(stop):
             location=stop['map']
             if 'node' in location:return [(location['node'],str(stop['seq']))]
@@ -447,7 +473,7 @@ class RoadMap:
         paths=[]
         for start,from_label in candidates(left):
             for end,to_label in candidates(right):
-                try:line,length=self.path(start,end,allowed)
+                try:line,length=self.path(start,end,allowed,moves=moves,incoming=incoming)
                 except ValueError:continue
                 if len(line)>1:paths.append(dict(coordinates=line,distance_m=round(length,1),from_candidate=from_label,to_candidate=to_label,status='unconfirmed_alternative'))
         return paths[:16]
@@ -515,8 +541,11 @@ class RoadMap:
                 if not road:missing=True;break
                 if not allowed or allowed[-1]!=road:allowed.append(road)
             if missing or not allowed:segment['reason']='missing_road_instructions';continue
+            previous=segments[-2] if len(segments)>1 else {}
+            previous_line=previous.get('coordinates',[])
+            incoming=next((point for point in reversed(previous_line[:-1]) if meters(point,previous_line[-1])>.1),None) if previous_line else None
             if not a.get('coordinates') or not b.get('coordinates'):
-                alternatives=self.ambiguous_segment_paths(left,right,allowed)
+                alternatives=self.ambiguous_segment_paths(left,right,allowed,moves=moves,incoming=incoming)
                 if alternatives:segment.update(status='ambiguous_candidate_paths',reason='station_candidates_need_review',candidate_paths=alternatives)
                 else:segment['reason']='stop_not_located'
                 continue
@@ -524,7 +553,7 @@ class RoadMap:
             if 'node' not in a or 'node' not in b:
                 segment['reason']='entrance_or_curb_needs_review';continue
             try:
-                line,distance=self.path(a['node'],b['node'],allowed)
+                line,distance=self.path(a['node'],b['node'],allowed,moves=moves,incoming=incoming)
                 if len(line)<2:raise ValueError('empty_path')
                 segment.update(status='road_order_candidate',coordinates=line,road_sequence=allowed,distance_m=round(distance,1),turns_verified=False)
             except ValueError as error:segment['reason']=str(error)

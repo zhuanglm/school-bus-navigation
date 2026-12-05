@@ -8,16 +8,16 @@ def meters(a,b):
     return 6371008.8*2*math.asin(min(1,math.sqrt(math.sin((lat2-lat1)/2)**2+math.cos(lat1)*math.cos(lat2)*math.sin((lon2-lon1)/2)**2)))
 
 
-def ordered_path(edges,roads,start,end,allowed,max_states=150000):
+def ordered_path(edges,roads,start,end,allowed,max_states=150000,edge_filter=None):
     """Prototype Dijkstra: keep named-road stages, directed edges and original metadata."""
     if not allowed:raise ValueError('missing_road_instructions')
-    first=(start,0);queue=[(0,first)];best={first:0};prev={};visited=0
+    first=(start,0,start,-1) if edge_filter else (start,0);queue=[(0,first)];best={first:0};prev={};visited=0
     while queue:
         cost,state=heapq.heappop(queue)
         if cost!=best[state]:continue
         visited+=1
         if visited>max_states:raise ValueError('search_limit')
-        node,stage=state
+        node,stage=state[:2]
         if node==end and stage==len(allowed)-1:
             seq=[]
             while state!=first:
@@ -25,8 +25,15 @@ def ordered_path(edges,roads,start,end,allowed,max_states=150000):
                 if edge:seq.append(edge)
                 state=old
             seq.reverse();return seq
-        options=[((n,stage),(node,n,dist,name,metadata),dist) for n,dist,name,metadata in edges[node] if name==allowed[stage]]
-        if stage+1<len(allowed) and node in roads[allowed[stage+1]]:options.append(((node,stage+1),None,0))
+        options=[]
+        for n,dist,name,metadata in edges[node]:
+            if name!=allowed[stage]:continue
+            if edge_filter and not edge_filter(state[2],node,n,stage,state[3]):continue
+            nxt=(n,stage,node,stage) if edge_filter else (n,stage)
+            options.append((nxt,(node,n,dist,name,metadata),dist))
+        if stage+1<len(allowed) and node in roads[allowed[stage+1]]:
+            nxt=(node,stage+1,state[2],state[3]) if edge_filter else (node,stage+1)
+            options.append((nxt,None,0))
         for nxt,edge,extra in options:
             total=cost+extra
             if total<best.get(nxt,float('inf')):
