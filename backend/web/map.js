@@ -21,7 +21,13 @@ window.routeMap=function(run,lang){
  const frame=node('div',undefined,'map-frame');section.append(frame);
  const svg=svgNode('svg',{viewBox:'0 0 900 520',role:'img','aria-label':labels.title,tabindex:'0'});frame.append(svg);
  const popup=node('div',undefined,'map-popup');popup.hidden=true;popup.setAttribute('role','region');popup.setAttribute('aria-label',labels.students);frame.append(popup);
+ const inferenceLabel={zh:'按路书距离和走向推算 · 待人工确认',en:'Inferred from route-book distance and direction · Review required',fr:'Déduit des distances et directions · À confirmer'}[lang];
  const showStop=stop=>{popup.hidden=false;popup.replaceChildren();const close=node('button','×','popup-close');close.type='button';close.setAttribute('aria-label',labels.close);close.onclick=()=>{popup.hidden=true;};popup.append(close,node('h4',`${stop.seq}. ${stop.name}`),node('p',`${labels.time}: ${stop.time||'—'} · ${stop.load??'—'}`));
+   if(stop.map?.status==='distance_inferred_candidate'){
+     popup.append(node('p',inferenceLabel,'inference-note'));
+     const proof=stop.map.inference;
+     if(proof){popup.append(node('p',`${proof.backwards?'←':'→'} #${proof.anchor_stop}`));for(const step of proof.evidence)popup.append(node('p',`${step.road} · ${step.distance_raw||step.expected_m+' m'} · ${step.direction||'—'}`,'inference-evidence'));}
+   }
    if(!stop.students.length)popup.append(node('p',labels.none));
    for(const student of stop.students)popup.append(window.routeStudentCard(student,lang));
    if(!stop.map?.coordinates)popup.append(node('p',`${labels.reason}: ${stop.map?.reason||'map_unavailable'}`,'error'));
@@ -37,7 +43,7 @@ window.routeMap=function(run,lang){
    for(const coords of mapping.context)line(coords,'context-road');
    for(const segment of mapping.segments)if(segment.coordinates)line(segment.coordinates,'candidate-road');
    const markers=[];
-   for(const stop of points){const [x,y]=xy(stop.map.coordinates),group=svgNode('g',{class:'stop-marker',role:'button',tabindex:'0','aria-label':`${stop.seq}. ${stop.name}`});const circle=svgNode('circle',{cx:0,cy:0,r:14});const text=svgNode('text',{x:0,y:5,'text-anchor':'middle'});text.textContent=stop.seq;group.append(circle,text);group.onclick=()=>showStop(stop);group.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();showStop(stop);}};layer.append(group);markers.push({group,x,y});}
+   for(const stop of points){const [x,y]=xy(stop.map.coordinates),group=svgNode('g',{class:'stop-marker'+(stop.map.status==='distance_inferred_candidate'?' distance-inferred':''),role:'button',tabindex:'0','aria-label':`${stop.seq}. ${stop.name}`});const circle=svgNode('circle',{cx:0,cy:0,r:14});const text=svgNode('text',{x:0,y:5,'text-anchor':'middle'});text.textContent=stop.seq;group.append(circle,text);group.onclick=()=>showStop(stop);group.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();showStop(stop);}};layer.append(group);markers.push({group,x,y});}
    frame.append(node('div','N ↑','map-north'));
    let box=[0,0,900,520];
    const update=()=>{
@@ -64,7 +70,7 @@ window.routeMap=function(run,lang){
    svg.onpointermove=e=>{if(!drag)return;const rect=svg.getBoundingClientRect(),scale=Math.max(drag[4]/rect.width,drag[5]/rect.height);box=[drag[2]-(e.clientX-drag[0])*scale,drag[3]-(e.clientY-drag[1])*scale,drag[4],drag[5]];update();};
    svg.onpointerup=svg.onpointercancel=()=>{drag=null;};
  }else{const text=svgNode('text',{x:25,y:80});text.textContent=labels.empty;svg.append(text);}
- const credit=node('a',labels.source);credit.href='https://www.openstreetmap.org/copyright';credit.target='_blank';credit.rel='noopener';section.append(credit,node('p',labels.choose,'map-note'));
+ const credit=node('a',labels.source);credit.href='https://www.openstreetmap.org/copyright';credit.target='_blank';credit.rel='noopener';section.append(credit,node('p',labels.choose,'map-note'));if(run.stops.some(s=>s.map?.status==='distance_inferred_candidate'))section.append(node('p',inferenceLabel,'inference-note'));
  const list=node('div',undefined,'map-stop-list');for(const stop of run.stops){const button=node('button',`${stop.seq}. ${stop.name}${stop.map?.coordinates?'':` · ${labels.missing}`}`);button.type='button';button.className=stop.map?.coordinates?'':'unlocated';button.onclick=()=>{showStop(stop);frame.scrollIntoView({behavior:'smooth',block:'nearest'});};list.append(button);}section.append(list);
  const gaps=mapping.segments.filter(s=>!s.coordinates);if(gaps.length){const details=node('details');details.append(node('summary',`${labels.reason}: ${gaps.length}`));for(const leg of gaps)details.append(node('p',`${leg.from_stop} → ${leg.to_stop}: ${leg.reason}`));section.append(details);}
  return section;

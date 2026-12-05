@@ -52,3 +52,11 @@ for(const size of [{width:375,height:400},{width:844,height:360}]){
 markers[0].onclick();const popup=all.find(n=>n.className==='map-popup');
 assert.equal(popup.hidden,false);assert(descendants(popup).some(n=>n.textContent==='Example Student'));
 console.log('PASS: wheel, buttons, reset, pan, portrait/landscape marker sizing and student popup');
+run.stops[0].map.status='distance_inferred_candidate';
+run.stops[0].map.inference={anchor_stop:2,backwards:true,evidence:[{road:'Example Road',distance_raw:'404.14 m',direction:'SE'}]};
+const inferred=context.window.routeMap(run,'zh'),inferredNodes=descendants(inferred);
+inferredNodes.find(n=>n.attrs.class==='stop-marker distance-inferred').onclick();
+const inferredPopup=inferredNodes.find(n=>n.className==='map-popup');
+assert(descendants(inferredPopup).some(n=>n.textContent==='按路书距离和走向推算 · 待人工确认'));
+assert(descendants(inferredPopup).some(n=>n.textContent==='Example Road · 404.14 m · SE'));
+console.log('PASS: inferred stop popup preserves student details and displays source distances/direction');

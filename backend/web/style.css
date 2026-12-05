@@ -9,3 +9,5 @@
 .student-alert{color:#b42318;font-weight:750}
 
 .map-north{position:absolute;left:14px;top:12px;font-size:16px;color:#193444;pointer-events:none}
+
+.stop-marker.distance-inferred circle{fill:#8b5b15;stroke-dasharray:3 2}.inference-note{color:#805015;background:#fff3d9;padding:9px;border-radius:6px;font-size:13px;line-height:1.6}.inference-evidence{font-size:13px;line-height:1.6;overflow-wrap:anywhere}

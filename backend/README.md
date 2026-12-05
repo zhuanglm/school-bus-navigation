@@ -23,3 +23,5 @@ API 前缀 `/school-nav/api/`：`GET health`、`POST uploads`、`GET jobs/<id>`�
 地图、候选路线和学生弹窗操作见 [UC-002](../docs/use-cases/UC-002-route-map.md)。`MAP_DATA_DIR` 指向服务器私有 OSM 地图缓存；不要将地址、入口参考或学生结果提交仓库。地图为本地道路矢量示意，不依赖远程底图瓦片。
 
 部署地图时，将公开 OSM 区域 JSON 放为 `MAP_DATA_DIR/osm-area.json`（Overpass `out body` 道路节点，地址与学校可用 `out center`）；可选 `corridor.graphml` 扩展道路，`reference-route.json` 继承此前未批准候选。所有这些文件保留在私有数据目录。
+
+原型与上传解析共用 `prototype/road_geometry.py` 的有序道路搜索和实际几何切分方法。底图保留无名通道，并合并原论证快照与区域数据。缺失门牌可从前后原始锚点按路书距离和 DIR 生成待确认候选；当前不连续串联未经独立核对的推算锚点。候选以棕色虚线圆点区分，点开可查看推算步骤。原型继承的学校入口仍需人工确认。
