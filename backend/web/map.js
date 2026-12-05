@@ -42,11 +42,12 @@ window.routeMap=function(run,lang){
    let box=[0,0,900,520];
    const update=()=>{
      svg.setAttribute('viewBox',box.join(' '));
-     // Counteract the complete SVG-to-screen scale, including responsive layout.
-     // Only each marker's anchor follows the map; its circle and label stay in CSS pixels.
-     const matrix=svg.getScreenCTM();if(!matrix)return;
-     const screenScale=Math.hypot(matrix.a,matrix.b);if(!screenScale)return;
-     for(const {group,x,y} of markers)group.setAttribute('transform',`translate(${x} ${y}) scale(${1/screenScale})`);
+     // Ported from prototype/viewer.html render(): derive marker compensation
+     // directly from the view, rather than reading the SVG transformation matrix.
+     // Use the viewport dimensions so circles and text also stay fixed on mobile.
+     const rect=svg.getBoundingClientRect();
+     const markerScale=Math.max(box[2]/(rect.width||900),box[3]/(rect.height||520));
+     for(const {group,x,y} of markers)group.setAttribute('transform',`translate(${x} ${y}) scale(${markerScale})`);
    };
    requestAnimationFrame(()=>{
      if(!svg.isConnected)return;
@@ -54,8 +55,14 @@ window.routeMap=function(run,lang){
      const observer=new ResizeObserver(()=>{if(!svg.isConnected){observer.disconnect();return;}update();});
      observer.observe(svg);
    });
-   for(const [label,factor] of [['+',.7],['−',1.4],[labels.reset,0]]){const button=node('button',label);button.type='button';button.onclick=()=>{if(!factor)box=[0,0,900,520];else{const w=box[2]*factor,h=box[3]*factor;if(w<60||w>7200)return;box=[box[0]+(box[2]-w)/2,box[1]+(box[3]-h)/2,w,h];}update();};controls.append(button);}
-   let drag=null;svg.onpointerdown=e=>{if(e.target.closest('.stop-marker'))return;drag=[e.clientX,e.clientY,...box];svg.setPointerCapture(e.pointerId);};svg.onpointermove=e=>{if(!drag)return;const rect=svg.getBoundingClientRect();box=[drag[2]-(e.clientX-drag[0])*drag[4]/rect.width,drag[3]-(e.clientY-drag[1])*drag[5]/rect.height,drag[4],drag[5]];update();};svg.onpointerup=svg.onpointercancel=()=>{drag=null;};
+   // Reuse the prototype's centred zoom and non-passive wheel handling.
+   function zoom(k){const [x,y,w,h]=box;const width=w*k;if(width<60||width>7200)return;box=[x+w*(1-k)/2,y+h*(1-k)/2,width,h*k];update();}
+   for(const [label,factor] of [['+',.75],['−',1.333],[labels.reset,0]]){const button=node('button',label);button.type='button';button.onclick=()=>{if(factor)zoom(factor);else{box=[0,0,900,520];update();}};controls.append(button);}
+   svg.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY>0?1.12:.89);},{passive:false});
+   let drag=null;
+   svg.onpointerdown=e=>{if(e.target.closest('.stop-marker'))return;drag=[e.clientX,e.clientY,...box];svg.setPointerCapture(e.pointerId);};
+   svg.onpointermove=e=>{if(!drag)return;const rect=svg.getBoundingClientRect(),scale=Math.max(drag[4]/rect.width,drag[5]/rect.height);box=[drag[2]-(e.clientX-drag[0])*scale,drag[3]-(e.clientY-drag[1])*scale,drag[4],drag[5]];update();};
+   svg.onpointerup=svg.onpointercancel=()=>{drag=null;};
  }else{const text=svgNode('text',{x:25,y:80});text.textContent=labels.empty;svg.append(text);}
  const credit=node('a',labels.source);credit.href='https://www.openstreetmap.org/copyright';credit.target='_blank';credit.rel='noopener';section.append(credit,node('p',labels.choose,'map-note'));
  const list=node('div',undefined,'map-stop-list');for(const stop of run.stops){const button=node('button',`${stop.seq}. ${stop.name}${stop.map?.coordinates?'':` · ${labels.missing}`}`);button.type='button';button.className=stop.map?.coordinates?'':'unlocated';button.onclick=()=>{showStop(stop);frame.scrollIntoView({behavior:'smooth',block:'nearest'});};list.append(button);}section.append(list);

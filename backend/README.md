@@ -15,6 +15,7 @@
 python -m pip install -r backend/requirements.txt
 gunicorn --workers 1 --threads 4 --bind 127.0.0.1:15051 backend.wsgi:app
 python -m unittest discover -s tests -v
+node tests/test_map_interactions.cjs
 ```
 
 API 前缀 `/school-nav/api/`：`GET health`、`POST uploads`、`GET jobs/<id>`（`X-Job-Token`）、`GET demo.pdf`。页面位于 `/school-nav/upload/`，不要直接打开本地 HTML。
