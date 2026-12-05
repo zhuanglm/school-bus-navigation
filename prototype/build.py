@@ -5,11 +5,10 @@ Geometry is a review candidate, not an approved school-bus routing engine.
 import os
 import collections
 import csv
-import heapq
 import json
-import math
 from pathlib import Path
 from urllib.parse import urlencode
+from road_geometry import meters, ordered_path, split_line
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('SCHOOL_NAV_DATA_DIR', ROOT / 'data'))
@@ -25,9 +24,6 @@ edges = collections.defaultdict(list)
 def xy(n):
     return [nodes[n]['lon'], nodes[n]['lat']]
 
-def meters(a, b):
-    lon1, lat1, lon2, lat2 = map(math.radians, [*a, *b])
-    return 6371008.8 * 2 * math.asin(min(1, math.sqrt(math.sin((lat2-lat1)/2)**2 + math.cos(lat1)*math.cos(lat2)*math.sin((lon2-lon1)/2)**2)))
 
 for w in ways:
     t = w.get('tags', {})
@@ -47,32 +43,8 @@ def intersection(a, b):
     return sorted(roads[a] & roads[b])
 
 def path(start, end, allowed):
-    """Dijkstra with ordered road-name stages; no stop/road reordering."""
-    first = (start, 0)
-    queue, best, prev = [(0, first)], {first: 0}, {}
-    while queue:
-        cost, state = heapq.heappop(queue)
-        if cost != best[state]:
-            continue
-        node, stage = state
-        if node == end and stage == len(allowed)-1:
-            seq = []
-            while state != first:
-                old, edge = prev[state]
-                if edge:
-                    seq.append(edge)
-                state = old
-            seq.reverse()
-            return seq
-        options = [((n, stage), (node, n, dist, name, way), dist) for n, dist, name, way in edges[node] if name == allowed[stage]]
-        if stage+1 < len(allowed) and node in roads[allowed[stage+1]]:
-            options.append(((node, stage+1), None, 0))
-        for nxt, edge, extra in options:
-            total = cost+extra
-            if total < best.get(nxt, float('inf')):
-                best[nxt], prev[nxt] = total, (state, edge)
-                heapq.heappush(queue, (total, nxt))
-    raise ValueError(f'No ordered-road path: {start} -> {end}, {allowed}')
+    return ordered_path(edges, roads, start, end, allowed)
+
 
 def coords(seq):
     return [xy(seq[0][0])] + [xy(e[1]) for e in seq]
@@ -143,17 +115,6 @@ specs = [
 ]
 route_paths = [path(a,b,rd) for a,b,rd,_ in specs]
 # Split Old Carp geometry at the distance-derived Stop 6 rather than drawing a straight connector.
-def split_line(line, from_start):
-    left=[line[0]]
-    for k,(a,b) in enumerate(zip(line,line[1:])):
-        length=meters(a,b)
-        if from_start<=length:
-            r=from_start/length
-            p=[a[j]+(b[j]-a[j])*r for j in (0,1)]
-            return left+[p],[p]+line[k+1:]
-        left.append(b)
-        from_start-=length
-    raise ValueError('Split past end')
 line5,line6start=split_line(coords(route_paths[4]),distance(route_paths[4])-206.65)
 lines=[coords(p) for p in route_paths[:4]]+[line5,line6start+coords(route_paths[5])[1:]+coords(entrance_seq)[1:]]
 access_left,_=split_line(coords(service_seq),46.78)

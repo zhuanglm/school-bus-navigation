@@ -1,0 +1,113 @@
+import io
+import time
+import unittest
+from unittest.mock import patch
+
+from backend.app import create_app
+from backend.demo_pdf import demo_pdf
+
+
+class UploadTests(unittest.TestCase):
+    def setUp(self):
+        self.app=create_app({'TESTING':True})
+        self.client=self.app.test_client()
+
+    def tearDown(self):
+        self.app.extensions['parse_executor'].shutdown(wait=True)
+
+    def upload(self,content):
+        return self.client.post('/api/uploads',data={'file':(io.BytesIO(content),'sample.pdf')})
+
+    def wait(self,job):
+        for _ in range(100):
+            response=self.client.get('/api/jobs/'+job['job_id'],headers={'X-Job-Token':job['job_token']})
+            data=response.get_json()
+            if data.get('result'):
+                return data
+            time.sleep(.05)
+        self.fail('worker did not complete')
+
+    def test_actual_upload_child_parser_and_two_run_preview(self):
+        sample=self.client.get('/api/demo.pdf').data
+        self.assertEqual(sample,demo_pdf())
+        response=self.upload(sample)
+        self.assertEqual(response.status_code,202)
+        job=response.get_json()
+        self.assertEqual(self.client.get('/api/jobs/'+job['job_id']).status_code,404)
+        result=self.wait(job)
+        self.assertEqual(result['status'],'needs_review')
+        self.assertFalse(result['result']['navigation_ready'])
+        self.assertEqual(len(result['result']['runs']),2)
+        for run in result['result']['runs']:
+            self.assertEqual(len(run['stops']),2)
+            self.assertTrue(run['checks']['ok'])
+            self.assertEqual([s['step_seq'] for s in run['steps']],list(range(1,6)))
+            self.assertEqual(run['steps'][2]['between_stops'],[1,2])
+
+    def test_non_demo_pdf_rejected_before_parsing(self):
+        with patch('backend.app.subprocess.run') as worker:
+            response=self.upload(b'%PDF-1.7\nnot-the-exact-demo')
+            self.assertEqual(response.status_code,403)
+            self.assertEqual(response.get_json()['error'],'synthetic_only')
+            worker.assert_not_called()
+
+    def test_invalid_missing_and_oversized_files(self):
+        self.assertEqual(self.client.post('/api/uploads').status_code,400)
+        self.assertEqual(self.upload(b'not a pdf').status_code,415)
+        self.assertEqual(self.upload(b'%PDF-'+b'x'*(5*1024*1024)).status_code,413)
+
+    def test_timeout_is_a_sanitized_failure(self):
+        import subprocess
+        with patch('backend.app.subprocess.run',side_effect=subprocess.TimeoutExpired('private-path',30)):
+            job=self.upload(demo_pdf()).get_json()
+            result=self.wait(job)
+        self.assertEqual(result['result']['error'],'parse_timeout')
+        self.assertNotIn('private-path',str(result))
+
+    def test_real_mode_requires_tls_auth_and_accepts_non_demo(self):
+        import base64
+        password = 'test-password-for-real-mode-only'
+        app = create_app({'TESTING': True, 'REAL_UPLOADS': True, 'UPLOAD_PASSWORD': password})
+        client = app.test_client()
+        headers = {'X-Forwarded-Proto': 'https', 'Authorization': 'Basic ' + base64.b64encode(('raymond:'+password).encode()).decode()}
+        try:
+            self.assertEqual(client.get('/api/health').status_code, 403)
+            self.assertEqual(client.get('/api/health', headers={'X-Forwarded-Proto':'https'}).status_code, 401)
+            self.assertTrue(client.get('/api/health', headers=headers).get_json()['real_uploads_enabled'])
+            with patch('backend.app.subprocess.run') as worker:
+                worker.return_value.returncode = 0
+                worker.return_value.stdout = b'{"status":"failed","error":"unsupported_format"}'
+                response = client.post('/api/uploads', headers=headers, data={'file':(io.BytesIO(b'%PDF-non-demo'),'route.pdf')})
+                self.assertEqual(response.status_code, 202)
+        finally:
+            app.extensions['parse_executor'].shutdown(wait=True)
+
+    def test_login_form_and_remembered_session(self):
+        import re
+        app=create_app({'TESTING':True,'REAL_UPLOADS':True,'UPLOAD_PASSWORD':'test-password-for-real-mode-only'})
+        client=app.test_client()
+        try:
+            response=client.get('/login',base_url='https://example.test')
+            self.assertIn(b'autocomplete="current-password"',response.data)
+            csrf=re.search(rb'name="csrf" value="([^"]+)"',response.data).group(1).decode()
+            response=client.post('/login',base_url='https://example.test',data={'csrf':csrf,'username':'raymond','password':'test-password-for-real-mode-only','remember':'yes'})
+            self.assertEqual(response.status_code,303)
+            self.assertIn('Secure',response.headers['Set-Cookie'])
+            self.assertIn('HttpOnly',response.headers['Set-Cookie'])
+            self.assertEqual(client.get('/api/health',base_url='https://example.test').status_code,200)
+            self.assertEqual(client.post('/api/uploads',base_url='https://example.test').status_code,403)
+            self.assertEqual(client.post('/api/logout',base_url='https://example.test',headers={'Origin':'https://example.test'}).status_code,200)
+            self.assertEqual(client.get('/api/health',base_url='https://example.test').status_code,401)
+        finally:
+            app.extensions['parse_executor'].shutdown(wait=True)
+
+    def test_queue_limit(self):
+        app=create_app({'TESTING':True,'MAX_JOBS':0})
+        try:
+            self.assertEqual(app.test_client().post('/api/uploads',data={'file':(io.BytesIO(demo_pdf()),'x.pdf')}).status_code,429)
+        finally:
+            app.extensions['parse_executor'].shutdown()
+
+
+if __name__=='__main__':
+    unittest.main()
