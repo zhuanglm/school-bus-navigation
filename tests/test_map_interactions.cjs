@@ -60,3 +60,18 @@ const inferredPopup=inferredNodes.find(n=>n.className==='map-popup');
 assert(descendants(inferredPopup).some(n=>n.textContent==='按路书距离和走向推算 · 待人工确认'));
 assert(descendants(inferredPopup).some(n=>n.textContent==='Example Road · 404.14 m · SE'));
 console.log('PASS: inferred stop popup preserves student details and displays source distances/direction');
+
+run.stops[0].map.location_comparison={state:'positions_differ',reference_coordinates:[-76.001,45.001],route_book_coordinates:run.stops[0].map.coordinates,distance_m:143.6,policy:'route_book_is_plan_authority'};
+const comparison=context.window.routeMap(run,'zh'),comparisonNodes=descendants(comparison);
+comparisonNodes.find(n=>n.attrs.class==='stop-marker distance-inferred').onclick();
+const comparisonPopup=comparisonNodes.find(n=>n.className==='map-popup');
+assert(descendants(comparisonPopup).some(n=>n.textContent==='定位不一致'));
+assert(descendants(comparisonPopup).some(n=>n.textContent==='两点相距: 143.6 m'));
+assert(comparisonNodes.some(n=>n.attrs.class==='reference-marker'));
+console.log('PASS: source mismatch, separate map reference marker and distance are visible');
+run.stops[0].map.status='ambiguous';delete run.stops[0].map.coordinates;
+run.stops[0].map.location_comparison={state:'route_book_ambiguous',reference_coordinates:[-76.001,45.001],route_book_candidates:[[-76,45],[-75.999,45.001]],policy:'route_book_is_plan_authority'};
+const multi=context.window.routeMap(run,'zh'),multiNodes=descendants(multi);
+assert.equal(multiNodes.filter(n=>n.attrs.class==='book-candidate-marker').length,2);
+assert.equal(multiNodes.filter(n=>n.attrs.class==='reference-marker').length,1);
+console.log('PASS: multiple book candidates and reference are separately visible without default GPS selection');

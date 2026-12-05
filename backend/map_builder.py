@@ -8,7 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 from prototype.road_geometry import meters, ordered_path, walk_distance
 
-ALIASES={'ST':'STREET','RD':'ROAD','DR':'DRIVE','AVE':'AVENUE','CRES':'CRESCENT','CRT':'COURT','CT':'COURT','BLVD':'BOULEVARD','LN':'LANE','PKWY':'PARKWAY','PL':'PLACE','TER':'TERRACE','TERR':'TERRACE','HWY':'HIGHWAY'}
+ALIASES={'ST':'STREET','RD':'ROAD','DR':'DRIVE','AVE':'AVENUE','CRES':'CRESCENT','CIR':'CIRCLE','CRT':'COURT','CT':'COURT','BLVD':'BOULEVARD','LN':'LANE','PKWY':'PARKWAY','PKY':'PARKWAY','PL':'PLACE','TER':'TERRACE','TERR':'TERRACE','HWY':'HIGHWAY'}
 
 def norm(value):
     words=re.sub(r'[^A-Z0-9 ]',' ',value.upper()).split()
@@ -16,11 +16,11 @@ def norm(value):
 
 class RoadMap:
     def __init__(self,folder):
-        self.nodes={};self.roads=collections.defaultdict(set);self.edges=collections.defaultdict(list);self.known={};self.context=[];self.addresses=[];self.schools=[];self.service_roads=set();self.way_roads={};self.access_aliases={};self.access_groups={};self.reference_access_way=None;self.snapshot_sources=[]
+        self.nodes={};self.roads=collections.defaultdict(set);self.edges=collections.defaultdict(list);self.known={};self.context=[];self.addresses=[];self.schools=[];self.service_roads=set();self.service_subtypes={};self.service_oneway=set();self.way_roads={};self.edge_sources={};self.access_aliases={};self.road_cache={};self.comparison_reverse=None;self.access_groups={};self.reference_access_way=None;self.snapshot_sources=[]
         elements={}
         # Preserve the full feasibility road snapshot, including unnamed service ways.
         # Later area data replaces matching OSM objects, not the entire old coverage.
-        for filename in ['osm-roads.json','osm-area.json']:
+        for filename in ['osm-roads.json','osm-area.json','osm-north.json']:
             raw=Path(folder)/filename
             if raw.exists():
                 data=json.loads(raw.read_text())
@@ -46,12 +46,16 @@ class RoadMap:
             # Anonymous ways remain real directed roads, not straight-line connectors.
             name=norm(tags.get('name','')) or '__OSM_WAY_'+str(w['id'])
             self.way_roads[w['id']]=name
-            if tags.get('highway')=='service':self.service_roads.add(name)
+            if tags.get('highway')=='service':
+                self.service_roads.add(name);self.service_subtypes[name]=tags.get('service','')
+                if tags.get('oneway') in {'yes','1','true','-1'}:self.service_oneway.add(name)
             self.roads[name].update(ns)
             for a,b in zip(ns,ns[1:]):
                 distance=meters(self.nodes[a],self.nodes[b])
-                if tags.get('oneway')!='-1':self.edges[a].append((b,distance,name,[self.nodes[a],self.nodes[b]]))
-                if tags.get('oneway') not in {'yes','true','1'}:self.edges[b].append((a,distance,name,[self.nodes[b],self.nodes[a]]))
+                if tags.get('oneway')!='-1':
+                    self.edges[a].append((b,distance,name,[self.nodes[a],self.nodes[b]]));self.edge_sources[(a,b,name)]=w['id']
+                if tags.get('oneway') not in {'yes','true','1'}:
+                    self.edges[b].append((a,distance,name,[self.nodes[b],self.nodes[a]]));self.edge_sources[(b,a,name)]=w['id']
         # Existing public-road cache broadens the covered Ottawa corridor.
         graph=Path(folder)/'corridor.graphml'
         if graph.exists():self.add_graphml(graph)
@@ -89,11 +93,15 @@ class RoadMap:
     def road(self,name):
         key=norm(name)
         if key in self.access_aliases:return self.access_aliases[key]
-        if key in self.roads:return key
+        if key in self.road_cache:return self.road_cache[key]
+        if key in self.roads:
+            self.road_cache[key]=key;return key
         # Route books omit suffixes. Accept only a unique exact base-name match.
         suffixes=set(ALIASES.values())|{'WAY','WALK','TRAIL','PRIVATE','LINE'}
         found=[road for road in self.roads if road.split()[-1] in suffixes and ' '.join(road.split()[:-1])==key]
-        return found[0] if len(found)==1 else None
+        result=found[0] if len(found)==1 else None
+        self.road_cache[key]=result
+        return result
 
     def attach(self,point,road,max_offset=100):
         choices=[]
@@ -127,33 +135,55 @@ class RoadMap:
                 if meters(candidate,projected)>2:continue
                 left=coords[:cut+1]+[projected];right=[projected]+coords[cut+1:]
                 left_m=sum(meters(x,y) for x,y in zip(left,left[1:]));right_m=sum(meters(x,y) for x,y in zip(right,right[1:]))
+                source_id=self.edge_sources.get((source,target,name))
                 edges.remove(edge);edges.append((virtual,left_m,name,left));self.edges[virtual].append((target,right_m,name,right))
+                if source_id is not None:self.edge_sources[(source,virtual,name)]=source_id;self.edge_sources[(virtual,target,name)]=source_id
         return virtual,projected,gap
 
-    def access_group(self,way_id,point):
-        if way_id in self.access_groups:return self.access_groups[way_id]
+    def access_group(self,way_id,point,radius=250,allow_parking=True,oneway_only=False):
+        cache_key=(way_id,allow_parking,oneway_only)
+        if cache_key in self.access_groups:return self.access_groups[cache_key]
+        eligible={name for name in self.service_roads if (allow_parking or self.service_subtypes.get(name)!='parking_aisle') and (not oneway_only or name in self.service_oneway)}
         seed=self.way_roads.get(way_id)
-        if seed not in self.service_roads:return None
+        if seed not in eligible:return None
         adjacent=collections.defaultdict(set)
         for source,edges in self.edges.items():
-            if meters(self.nodes[source],point)>250:continue
+            if meters(self.nodes[source],point)>radius:continue
             for target,_,name,_ in edges:
-                if name in self.service_roads and meters(self.nodes[target],point)<=250:
+                if name in eligible and meters(self.nodes[target],point)<=radius:
                     adjacent[source].add(target);adjacent[target].add(source)
         visited=set();pending=list(self.roads[seed])
         while pending:
             node=pending.pop()
-            if node in visited or meters(self.nodes[node],point)>250:continue
+            if node in visited or meters(self.nodes[node],point)>radius:continue
             visited.add(node);pending.extend(adjacent[node]-visited)
-        group='__SCHOOL_ACCESS_'+str(way_id)
+        group='__SCHOOL_ACCESS_'+str(way_id)+('' if allow_parking else '_ACCESS')+('_ONEWAY' if oneway_only else '')
         self.roads[group].update(visited)
         for source in visited:
             for target,length,name,coords in list(self.edges[source]):
-                if target in visited and name in self.service_roads:self.edges[source].append((target,length,group,coords))
-        self.access_groups[way_id]=group
+                if target in visited and name in eligible:
+                    self.edges[source].append((target,length,group,coords));self.edge_sources[(source,target,group)]=self.edge_sources.get((source,target,name))
+        self.access_groups[cache_key]=group
         return group
 
-    def locate(self,stop,access_roads=()):
+    def discover_school_access(self,center,approach_roads):
+        parents=set().union(*(self.roads[name] for name in approach_roads)) if approach_roads else set()
+        if not parents:return None
+        for oneway_only in [True,False]:
+            groups=[];footprints=[]
+            for way_id,name in self.way_roads.items():
+                if name not in self.service_roads or self.service_subtypes.get(name)=='parking_aisle':continue
+                if oneway_only and name not in self.service_oneway:continue
+                if min(meters(self.nodes[n],center) for n in self.roads[name])>200:continue
+                group=self.access_group(way_id,center,radius=450,allow_parking=False,oneway_only=oneway_only)
+                if not group or not (self.roads[group]&parents):continue
+                footprint=frozenset(n for n in self.roads[group] if n>0)
+                if footprint not in footprints:groups.append(group);footprints.append(footprint)
+            if len(groups)==1:return groups[0]
+            if len(groups)>1:return None
+        return None
+
+    def locate(self,stop,access_roads=(),approach_roads=()):
         label=stop['name'];clean=re.sub(r'\([^)]*\)','',label).strip()
         parts=re.split(r'\s+(?:@|AT|AND|&)\s+|\s*/\s*',clean,flags=re.I)
         if len(parts)==2:
@@ -207,7 +237,12 @@ class RoadMap:
         matches=[]
         for name,point in self.schools:
             if school_key(name)==school_key(school) and all(meters(point,old)>30 for old in matches):matches.append(point)
-        if len(matches)==1:return dict(status='school_center_candidate',coordinates=matches[0],basis='School centre only; bus entrance needs manual confirmation')
+        if len(matches)==1:
+            group=self.discover_school_access(matches[0],approach_roads) if access_roads else None
+            if group:
+                for alias in [label,*access_roads]:self.access_aliases[norm(alias)]=group
+                return dict(status='school_access_pending',school_center_coordinates=matches[0],access_road=group,reason='school_stop_distance_needed',basis='OSM school and connected service-road component; exact stop must follow route-book distances')
+            return dict(status='school_center_candidate',coordinates=matches[0],basis='School centre only; bus entrance needs manual confirmation')
         existing=self.known.get(norm(re.sub(r'\bACC\b','ACCESS',label,flags=re.I)))
         if existing:return dict(existing)
         return dict(status='unresolved',reason='address_or_school_needs_location')
@@ -238,7 +273,7 @@ class RoadMap:
             tolerance=max(15,expected*.08) if target is not None else 0
             following=[]
             for node,trace,evidence in states:
-                for end,point,line,actual in walk_distance(edges,self.nodes,node,road,expected,direction,target,tolerance):
+                for end,point,line,actual in walk_distance(edges,self.nodes,node,road,expected,direction,target,tolerance,source_ids=self.edge_sources if road.startswith('__SCHOOL_ACCESS_') else None):
                     proof=evidence+[dict(step_seq=move.get('step_seq'),page=move.get('page'),action_raw=move.get('action'),road=move.get('road'),direction=move.get('dir'),distance_raw=move.get('dist'),expected_m=expected,matched_m=round(actual,2),deviation_m=round(actual-expected,2),junction_tolerance_m=tolerance)]
                     if index==len(roads)-1:following.append((end,point,trace+line,proof))
                     elif end is not None:following.append((end,trace+line,proof))
@@ -246,16 +281,125 @@ class RoadMap:
             if not states or len(states)>32:return []
         return [dict(coordinates=point,road=roads[-1],evidence=proof,anchor_stop=anchor['seq'],anchor_coordinates=anchor['map']['coordinates'],backwards=backwards) for _,point,_,proof in states]
 
+    def junction_candidates(self,run,stop,positions):
+        match=re.match(r'^(\d+[A-Z]?)\s+(.+?)(?:\s*\(|$)',stop['name'],re.I)
+        road=stop['map'].get('access_road') or (self.road(match.group(2)) if match else None)
+        if not road:return []
+        index=positions[stop['seq']];steps=run['steps'];candidates=[]
+        preceding=[m for m in steps[:index] if m['kind']=='move']
+        following=[m for m in steps[index+1:] if m['kind']=='move']
+        options=[]
+        if preceding and self.road(preceding[-1].get('road',''))==road:
+            start=len(preceding)-1
+            while start>0 and self.road(preceding[start-1].get('road',''))==road:start-=1
+            if start>0:
+                other=self.road(preceding[start-1].get('road',''))
+                if other:
+                    previous=start-1
+                    while previous>0 and self.road(preceding[previous-1].get('road',''))==other:previous-=1
+                    context=self.road(preceding[previous-1].get('road','')) if previous>0 else None
+                    options.append((other,preceding[start:],False,preceding[previous:start],context,preceding[start].get('action')))
+        if following and self.road(following[0].get('road',''))==road:
+            end=1
+            while end<len(following) and self.road(following[end].get('road',''))==road:end+=1
+            if end<len(following):
+                other=self.road(following[end].get('road',''))
+                if other:
+                    following_end=end+1
+                    while following_end<len(following) and self.road(following[following_end].get('road',''))==other:following_end+=1
+                    context=self.road(following[following_end].get('road','')) if following_end<len(following) else None
+                    options.append((other,list(reversed(following[:end])),True,following[end:following_end],context,following[end].get('action')))
+        bearings={'N':0,'NE':45,'E':90,'SE':135,'S':180,'SW':225,'W':270,'NW':315}
+        def tangent_matches(a,b,direction,backwards):
+            if direction not in bearings:return True
+            angle=math.degrees(math.atan2((b[0]-a[0])*math.cos(a[1]*math.pi/180),b[1]-a[1]))%360
+            expected=(bearings[direction]+(180 if backwards else 0))%360
+            return abs((angle-expected+180)%360-180)<=67.5
+        for other,moves,backwards,approach,context_road,turn_action in options:
+            if any(m.get('dist_m') is None for m in moves):continue
+            distance=sum(m['dist_m'] for m in moves)
+            if distance<=0:continue
+            edges=self.edges
+            if backwards:
+                edges=self.comparison_reverse
+                if edges is None:
+                    edges=collections.defaultdict(list)
+                    for a,links in self.edges.items():
+                        for b,length,name,line in links:edges[b].append((a,length,name,list(reversed(line))))
+            for anchor in self.roads[road]&self.roads[other]:
+                if context_road and all(m.get('dist_m') is not None for m in approach):
+                    expected_approach=sum(m['dist_m'] for m in approach);connected=[]
+                    for remote in self.roads[other]&self.roads[context_road]:
+                        try:
+                            _,length=self.path(anchor,remote,[other]) if backwards else self.path(remote,anchor,[other])
+                            connected.append(length)
+                        except ValueError:pass
+                    if not any(abs(length-expected_approach)<=max(15,expected_approach*.08) for length in connected):continue
+                dirs={m.get('dir') for m in moves if m.get('dist_m',0)>0 and m.get('dir')}
+                direction=next(iter(dirs)) if len(dirs)==1 else None
+                if backwards and direction:direction={'N':'S','NE':'SW','E':'W','SE':'NW','S':'N','SW':'NE','W':'E','NW':'SE'}.get(direction)
+                try:results=walk_distance(edges,self.nodes,anchor,road,distance,direction,source_ids=self.edge_sources if road.startswith('__SCHOOL_ACCESS_') else None)
+                except ValueError:continue
+                for _,point,line,_ in results:
+                    pairs=[(a,b) for a,b in zip(line,line[1:]) if meters(a,b)>.1]
+                    if not pairs:continue
+                    if len(dirs)>1 and not tangent_matches(*pairs[0],moves[0].get('dir'),backwards):continue
+                    # Use the adjacent explicit turn as well as DIR to reject the wrong branch.
+                    adjacent_dir=(approach[0] if backwards else approach[-1]).get('dir') if approach else None
+                    if adjacent_dir in bearings and turn_action:
+                        a,b=pairs[0];heading=math.degrees(math.atan2((b[0]-a[0])*math.cos(a[1]*math.pi/180),b[1]-a[1]))%360
+                        delta=((bearings[adjacent_dir]-(heading+180) if backwards else heading-bearings[adjacent_dir])+180)%360-180
+                        if 'Right' in turn_action and not 8<delta<175:continue
+                        if 'Left' in turn_action and not -175<delta<-8:continue
+                    proof=[dict(step_seq=m.get('step_seq'),page=m.get('page'),action_raw=m.get('action'),road=m.get('road'),direction=m.get('dir'),distance_raw=m.get('dist'),expected_m=m['dist_m']) for m in moves]
+                    candidates.append(dict(coordinates=point,road=road,evidence=proof,anchor_type='turn_intersection',anchor_node=anchor,anchor_roads=[road,other],anchor_coordinates=self.nodes[anchor],backwards=backwards))
+        return candidates
+
+    def compare_book_locations(self,run,positions):
+        # All hypotheses use the same immutable graph snapshot. Reverse it once,
+        # then attach selected points only after generating the whole batch.
+        reverse=collections.defaultdict(list)
+        for a,links in self.edges.items():
+            for b,length,name,line in links:reverse[b].append((a,length,name,list(reversed(line))))
+        self.comparison_reverse=reverse;batch=[]
+        try:
+            for stop in run['stops']:
+                if stop['map'].get('reference_status'):continue
+                try:batch.append((stop,self.junction_candidates(run,stop,positions)))
+                except (ValueError,KeyError):continue
+        finally:self.comparison_reverse=None
+        for stop,candidates in batch:
+            original=stop['map']
+            if not candidates:
+                if original['status'] in {'address_candidate','address_road_candidate'}:
+                    reference=original.get('reference_coordinates') or original.get('building_coordinates') or original.get('coordinates')
+                    stop['map']=dict(status='map_reference_only',reason='route_book_candidate_unavailable',reference_coordinates=reference,original_location=original,location_comparison=dict(state='route_book_unavailable',reference_coordinates=reference,reference_method=original['status'],policy='route_book_is_plan_authority'))
+                continue
+            unique=[]
+            for candidate in candidates:
+                if all(meters(candidate['coordinates'],old['coordinates'])>20 for old in unique):unique.append(candidate)
+            reference=original.get('reference_coordinates') or original.get('building_coordinates') or original.get('coordinates')
+            comparison=dict(reference_coordinates=reference,reference_method=original.get('status'),route_book_candidates=[c['coordinates'] for c in unique],policy='route_book_is_plan_authority')
+            if len(unique)!=1:
+                stop['map']=dict(status='ambiguous',reason='route_book_candidates_disagree',original_location=original,candidates=[c['coordinates'] for c in unique],location_comparison=dict(comparison,state='route_book_ambiguous'),inference_candidates=candidates)
+                continue
+            chosen=unique[0];attached=self.attach(chosen['coordinates'],chosen['road'],max_offset=1)
+            if not attached:continue
+            node,point,_=attached
+            delta=meters(reference,point) if reference else None
+            comparison.update(state='positions_differ' if delta is not None and delta>.5 else 'reference_unavailable' if delta is None else 'positions_close',route_book_coordinates=point,distance_m=round(delta,1) if delta is not None else None)
+            stop['map']=dict(status='distance_inferred_candidate',coordinates=point,node=node,original_location=original,location_comparison=comparison,inference=chosen,supporting_inferences=candidates,algorithm_version='route-book-junction-distance-1',map_snapshots=self.snapshot_sources,run=run.get('run'),not_independent_validation=True,review_required=True,basis='Plan from route-book distance and DIR at a road intersection; address coordinates retained only as reference')
+
     def infer_missing_stops(self,run,positions):
         stops=run['stops'];steps=run['steps']
         # Only original locally matched anchors are used, avoiding unbounded error accumulation.
         anchors={stop['seq'] for stop in stops if 'node' in stop['map']}
         for index,stop in enumerate(stops):
-            if stop['map'].get('coordinates') or stop['map']['status']=='ambiguous':continue
-            if stop['map'].get('reason')!='address_or_school_needs_location':continue
+            if 'node' in stop['map'] or stop['map']['status']=='ambiguous':continue
+            if stop['map'].get('reason')!='address_or_school_needs_location' and stop['map']['status'] not in {'address_candidate','school_access_pending','map_reference_only'}:continue
             # A missing road or unrecognised school access is not invented by distance alone.
             match=re.match(r'^(\d+[A-Z]?)\s+(.+?)(?:\s*\(|$)',stop['name'],re.I)
-            expected_road=self.road(match.group(2)) if match else None
+            expected_road=stop['map'].get('access_road') or (self.road(match.group(2)) if match else None)
             if not expected_road:continue
             candidates=[]
             options=[]
@@ -277,7 +421,11 @@ class RoadMap:
             chosen=unique[0];attached=self.attach(chosen['coordinates'],expected_road,max_offset=1)
             if attached:
                 node,point,_=attached
-                stop['map']=dict(status='distance_inferred_candidate',coordinates=point,node=node,basis='Route-book road, distances and DIR from a mapped anchor; manual confirmation required',inference=chosen,supporting_inferences=candidates,algorithm_version='route-book-distance-1',map_snapshots=self.snapshot_sources,run=run.get('run'),not_independent_validation=True,corroborating_anchors=sorted({c['anchor_stop'] for c in candidates}),review_required=True)
+                original=stop['map']
+                reference=original.get('reference_coordinates') or original.get('building_coordinates') or original.get('coordinates')
+                delta=meters(reference,point) if reference else None
+                comparison=dict(state='positions_differ' if delta is not None and delta>.5 else 'reference_unavailable' if delta is None else 'positions_close',reference_coordinates=reference,reference_method=original.get('status'),route_book_coordinates=point,distance_m=round(delta,1) if delta is not None else None,policy='route_book_is_plan_authority')
+                stop['map']=dict(original_location=original,location_comparison=comparison,status='distance_inferred_candidate',coordinates=point,node=node,basis='Route-book road, distances and DIR from a mapped anchor; manual confirmation required',inference=chosen,supporting_inferences=candidates,algorithm_version='route-book-distance-1',map_snapshots=self.snapshot_sources,run=run.get('run'),not_independent_validation=True,corroborating_anchors=sorted({c['anchor_stop'] for c in candidates}),review_required=True)
 
     def build(self,run):
         steps=run['steps'];positions={s['seq']:i for i,s in enumerate(steps) if s['kind']=='stop'}
@@ -285,7 +433,11 @@ class RoadMap:
             index=positions[stop['seq']]
             adjacent=[steps[i] for i in [index-1,index+1] if 0<=i<len(steps) and steps[i]['kind']=='move']
             access_roads=[move['road'] for move in adjacent if move.get('road','').upper().endswith((' ACC',' ACCESS'))]
-            stop['map']=self.locate(stop,access_roads)
+            before=next((self.road(s.get('road','')) for s in reversed(steps[:index]) if s['kind']=='move' and self.road(s.get('road','')) and self.road(s.get('road','')) not in self.access_aliases.values()),None)
+            after=next((self.road(s.get('road','')) for s in steps[index+1:] if s['kind']=='move' and self.road(s.get('road','')) and self.road(s.get('road','')) not in self.access_aliases.values()),None)
+            approach_roads=[road for road in [before,after] if road and road not in self.access_aliases.values()]
+            stop['map']=self.locate(stop,access_roads,approach_roads)
+        self.compare_book_locations(run,positions)
         self.infer_missing_stops(run,positions)
         segments=[]
         for left,right in zip(run['stops'],run['stops'][1:]):

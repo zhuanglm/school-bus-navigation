@@ -25,3 +25,5 @@ API 前缀 `/school-nav/api/`：`GET health`、`POST uploads`、`GET jobs/<id>`�
 部署地图时，将公开 OSM 区域 JSON 放为 `MAP_DATA_DIR/osm-area.json`（Overpass `out body` 道路节点，地址与学校可用 `out center`）；可选 `corridor.graphml` 扩展道路，`reference-route.json` 继承此前未批准候选。所有这些文件保留在私有数据目录。
 
 原型与上传解析共用 `prototype/road_geometry.py` 的有序道路搜索和实际几何切分方法。底图保留无名通道，并合并原论证快照与区域数据。缺失门牌可从前后原始锚点按路书距离和 DIR 生成待确认候选；当前不连续串联未经独立核对的推算锚点。候选以棕色虚线圆点区分，点开可查看推算步骤。原型继承的学校入口仍需人工确认。
+
+地理编码已返回建筑物中心时也执行路书位置比较；弹窗显示地图参考点、路书候选点和相距米数。红色空心点是参考位置，不参与默认选定计划停靠点；多个路书候选以小写编号显示，保持待核对。地图覆盖可追加 `osm-north.json`，保留来源快照信息；`CIR` / `PKY` 分别规范为 `CIRCLE` / `PARKWAY`。

@@ -63,3 +63,59 @@ class InferenceTests(unittest.TestCase):
         run={'run':'TEST.5','stops':[dict(seq=1,name='Winding AT Start',intersection_qualifier=None),dict(seq=2,name='Winding AT End',intersection_qualifier=None)],'steps':[dict(kind='stop',seq=1),dict(kind='move',road='Winding Road'),dict(kind='stop',seq=2)]}
         road.build(run)
         self.assertIn(crossing,run['map']['context'])
+
+    def test_existing_address_is_reference_not_plan_authority(self):
+        road=self.curved_map();reference=[-75.999,45.001]
+        road.addresses.append(('999','WINDING ROAD',reference))
+        run={'run':'TEST.6','stops':[dict(seq=1,name='999 Winding')],'steps':[dict(kind='move',road='Start Road',dist_m=0,dir='N',action='Start'),dict(kind='move',road='Winding Road',dist_m=40,dist='40 m',dir='E',action='Right',step_seq=2),dict(kind='stop',seq=1)]}
+        road.build(run);stop=run['stops'][0]['map'];comparison=stop['location_comparison']
+        self.assertEqual(stop['status'],'distance_inferred_candidate')
+        self.assertEqual(comparison['reference_coordinates'],reference)
+        self.assertEqual(comparison['route_book_coordinates'],stop['coordinates'])
+        self.assertNotEqual(stop['coordinates'],reference)
+        self.assertGreater(comparison['distance_m'],100)
+        self.assertEqual(comparison['policy'],'route_book_is_plan_authority')
+        self.assertEqual(stop['inference']['anchor_type'],'turn_intersection')
+
+    def test_school_without_private_reference_uses_actual_service_roads(self):
+        elements=[self.node(1,-76,45),self.node(2,-75.999,45),self.node(3,-75.998,45),self.node(4,-75.997,45),self.node(5,-76,44.999),self.way(10,[1,2,3],'Main Road'),self.way(11,[5,1],'Cross Road'),self.way(20,[3,4],highway='service')]
+        school=self.node(6,-75.9972,45.0001);school['tags']={'amenity':'school','name':'Example Secondary School'};elements.append(school)
+        road=self.make_map(elements);distance=meters(road.nodes[1],road.nodes[3])
+        run={'run':'TEST.7','stops':[dict(seq=1,name='Main AT Cross',intersection_qualifier=None),dict(seq=2,name='Example School ACC')],'steps':[dict(kind='stop',seq=1),dict(kind='move',road='Main Road',dist_m=distance,dir='E',action='Continue'),dict(kind='move',road='Example PSS ACC',dist_m=40,dist='40 m',dir='E',action='Continue'),dict(kind='stop',seq=2)]}
+        road.build(run)
+        self.assertEqual(run['stops'][1]['map']['status'],'distance_inferred_candidate')
+        self.assertIn('coordinates',run['map']['segments'][0])
+
+    def test_ambiguous_book_candidates_do_not_fall_back_to_address(self):
+        from unittest.mock import patch
+        road=self.curved_map();reference=[-75.999,45.001]
+        road.addresses.append(('999','WINDING ROAD',reference))
+        run={'run':'TEST.8','stops':[dict(seq=1,name='999 Winding')],'steps':[dict(kind='stop',seq=1)]}
+        candidates=[dict(coordinates=[-75.9995,45],road='WINDING ROAD'),dict(coordinates=[-75.9985,45.001],road='WINDING ROAD')]
+        with patch.object(road,'junction_candidates',return_value=candidates):road.build(run)
+        result=run['stops'][0]['map']
+        self.assertEqual(result['status'],'ambiguous');self.assertNotIn('node',result);self.assertNotIn('coordinates',result)
+        self.assertEqual(result['location_comparison']['reference_coordinates'],reference)
+        self.assertEqual(len(result['location_comparison']['route_book_candidates']),2)
+
+    def test_school_distance_keeps_existing_way_at_unmentioned_fork(self):
+        from prototype.road_geometry import walk_distance
+        nodes={1:[-76,45],2:[-75.999,45],3:[-75.998,45],4:[-75.998,45.001]}
+        group='SCHOOL';edges={1:[(2,meters(nodes[1],nodes[2]),group,[nodes[1],nodes[2]])],2:[(3,meters(nodes[2],nodes[3]),group,[nodes[2],nodes[3]]),(4,meters(nodes[2],nodes[4]),group,[nodes[2],nodes[4]])],3:[],4:[]}
+        distance=meters(nodes[1],nodes[2])+25
+        self.assertEqual(len(walk_distance(edges,nodes,1,group,distance)),2)
+        sources={(1,2,group):10,(2,3,group):10,(2,4,group):20}
+        candidates=walk_distance(edges,nodes,1,group,distance,source_ids=sources)
+        self.assertEqual(len(candidates),1);self.assertAlmostEqual(candidates[0][1][1],45)
+
+    def test_no_book_candidate_keeps_address_as_reference_only(self):
+        from unittest.mock import patch
+        road=self.curved_map();reference=[-75.999,45.001]
+        road.addresses.append(('999','WINDING ROAD',reference))
+        run={'run':'TEST.9','stops':[dict(seq=1,name='999 Winding')],'steps':[dict(kind='stop',seq=1)]}
+        with patch.object(road,'junction_candidates',return_value=[]):road.build(run)
+        result=run['stops'][0]['map']
+        self.assertEqual(result['status'],'map_reference_only')
+        self.assertNotIn('node',result);self.assertNotIn('coordinates',result)
+        self.assertEqual(result['location_comparison']['reference_coordinates'],reference)
+        self.assertEqual(result['location_comparison']['state'],'route_book_unavailable')

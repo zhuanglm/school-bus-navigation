@@ -11,3 +11,5 @@
 .map-north{position:absolute;left:14px;top:12px;font-size:16px;color:#193444;pointer-events:none}
 
 .stop-marker.distance-inferred circle{fill:#8b5b15;stroke-dasharray:3 2}.inference-note{color:#805015;background:#fff3d9;padding:9px;border-radius:6px;font-size:13px;line-height:1.6}.inference-evidence{font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+
+.location-conflict{background:#fff0ed;border:1px solid #d97d71;border-left:4px solid #b42318;border-radius:7px;padding:12px;margin:12px 0;font-size:13px;line-height:1.6;overflow-wrap:anywhere}.location-conflict strong{color:#b42318}.location-conflict p{margin:7px 0}.reference-marker,.book-candidate-marker{cursor:pointer}.reference-marker circle{fill:white;stroke:#b42318;stroke-width:2}.reference-marker text{fill:#a5221c;font-size:11px;font-weight:650}.book-candidate-marker circle{fill:#fff8e8;stroke:#8b5b15;stroke-width:2;stroke-dasharray:3 2}.book-candidate-marker text{fill:#805015;font-size:11px;font-weight:700}.location-legend{color:#a5221c;font-size:13px;line-height:1.6}.map-stop-list .location-mismatch{color:#a5221c;border:1px solid #d97d71}
