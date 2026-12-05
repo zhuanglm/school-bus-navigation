@@ -49,4 +49,4 @@
 
 ## Oracle 上传与地图预览
 
-个人原型入口：`https://151.145.39.156:5050/school-nav/upload/`。支持标准登录表单、真实 Voyago PDF 解析、按 Run 查看本地 OSM 道路和候选路线、点击站点打开学生列表。操作与限制见 [后端说明](backend/README.md) 和 [地图使用说明](docs/use-cases/UC-002-route-map.md)。尚不属于完整 PRD 的正式多用户系统；自签名证书仍需更换。
+个人原型入口：`https://zlm-oracle.duckdns.org:5050/school-nav/upload/`。支持标准登录表单、真实 Voyago PDF 解析、按 Run 查看本地 OSM 道路和候选路线、点击站点打开学生列表。操作与限制见 [后端说明](backend/README.md) 和 [地图使用说明](docs/use-cases/UC-002-route-map.md)。尚不属于完整 PRD 的正式多用户系统；已启用可信域名证书及自动续期。

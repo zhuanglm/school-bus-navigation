@@ -1,7 +1,7 @@
 # PDF 上传解析预览（Oracle）
 
-当前云端开放真实英文 Voyago 文本型 PDF：`https://151.145.39.156:5050/school-nav/upload/`。
-需通过页面表单登录（支持密码管理器和记住设备）；临时密码只保存在服务器私有环境文件中，不进入仓库。当前采用 90 天自签名证书，浏览器首次访问会提示证书未经公共机构验证，后续应换成可信证书。
+当前云端开放真实英文 Voyago 文本型 PDF：`https://zlm-oracle.duckdns.org:5050/school-nav/upload/`。
+需通过页面表单登录（支持密码管理器和记住设备）；临时密码只保存在服务器私有环境文件中，不进入仓库。当前使用 Let’s Encrypt 可信域名证书，通过 DNS-01 自动续期。使用上方域名访问；原 IP 地址不是新证书适用的名称。
 
 真实模式需要 `REAL_UPLOADS=1`、`UPLOAD_USER`、至少 20 字符的 `UPLOAD_PASSWORD`；每次请求检查 HTTPS 和安全会话；API 兼容 Basic 登录。设置稳定的 `SESSION_SECRET`，会话 Cookie 启用 Secure、HttpOnly、SameSite=Lax；登录表单验证 CSRF，登录后的写请求核对 Origin。Nginx 流代理在现有 5050 端口区分 HTTP/HTTPS，原动态班车 HTTP 保留；HTTPS 后端只监听回环。代理必须覆盖 `X-Forwarded-Proto`。部署脚本见 `deploy/enable_real_upload.py` 和 `deploy/enable_shared_tls.py`，后者依赖 `libnginx-mod-stream`。
 
@@ -31,4 +31,6 @@ API 前缀 `/school-nav/api/`：`GET health`、`POST uploads`、`GET jobs/<id>`�
 
 手机操作支持双指缩放、单指平移，放大范围提高到基准视图的 65536 倍。匹配容差为 ≤30 m，30–100 m 提示核对，>100 m 重点标红；仅比较来源，不自动批准。邻接道路与路书距离可排除错误候选；仍有歧义的路段以真实道路上的棕色虚线方案显示，不伪造确定路线。
 
-登录包含显示／隐藏密码。标准表单不能强制浏览器在证书错误页面保存密码；当前自签名证书仍需改为可信证书。可选免费子域名与 DNS-01，域名账号归用户所有，不把账号 Token 提交仓库。
+登录包含显示／隐藏密码。标准表单不能强制浏览器在证书错误页面保存密码；现已使用用户的 DuckDNS 域名与可信证书；保存密码仍由浏览器设置决定。域名账号归用户所有，Token 只在服务器 root 私有文件中，不进入仓库。
+
+可信 HTTPS 的部署、自动续期与回滚见 [部署说明](../deploy/HTTPS.md)。
