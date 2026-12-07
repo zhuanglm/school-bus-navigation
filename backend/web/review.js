@@ -91,7 +91,7 @@ function renderReview(view,ctx){
  const others=view.issues.filter(i=>i.object_type!=='POINT'&&(i.state==='OPEN'||i.state==='ACCEPTED_WITH_BASIS'));
  if(others.length){checks.append(reviewNode('h3',W.issues));
   for(const i of others){const segment=view.run.map.segments.find(s=>s.id===i.object_id),row=reviewNode('div',undefined,'review-issue');
-   row.append(reviewNode('p',`${segment?W.segment(segment.from_stop,segment.to_stop)+' · ':''}${W.kinds[i.kind]||i.kind}${i.detail?.route_book_m!=null?` (${i.detail.route_book_m} m / ${i.detail.map_m} m)`:''}${i.state==='ACCEPTED_WITH_BASIS'?` · ${W.accepted}: ${i.basis}`:''}`));
+   row.append(reviewNode('p',`${segment?W.segment(segment.from_stop,segment.to_stop)+' · ':''}${W.kinds[i.kind]||i.kind}${i.detail?.route_book_m!=null?` (${i.detail.route_book_m} m / ${i.detail.map_m} m)`:''}${(i.detail?.roads||[]).map(r=>` · ${r.road}: ${r.expected_m} m / ${r.matched_m} m`).join('')}${i.state==='ACCEPTED_WITH_BASIS'?` · ${W.accepted}: ${i.basis}`:''}`));
    if(i.state==='OPEN'&&i.acceptable){const text=reviewNode('textarea');text.rows=2;text.placeholder=W.accept_hint;text.setAttribute('aria-label',W.accept_hint);const b=reviewNode('button',W.accept,'secondary');b.type='button';
     b.onclick=async()=>{const [res,data]=await reviewPost(ctx,view,`../api/versions/${encodeURIComponent(ctx.versionId)}/conflicts/${encodeURIComponent(i.id)}/accept`,{basis:{text:text.value}});review.message=res.ok?W.saved_plain(data.draft_revision):(W.errors[data.error]||W.failed);review.messageError=!res.ok;if(res.status===412)review.message=W.conflict;await ctx.reload();ctx.refresh();};
     row.append(text,b);}

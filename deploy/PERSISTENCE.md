@@ -47,6 +47,17 @@ python3 deploy/install_release.py --source /tmp/school-nav-src --commit <sha> \
 | `python -m backend.manage rotate-keys N` | 新密钥 `field-key-vN` 放入 credstore 后，把全部密文重加密到 vN；只有这条路径能改冻结行的密文，并逐行核对明文不变、写审计 |
 | `python -m backend.manage verify-backup <set> <identity>` | 在私有临时目录解密并校验一个备份集，结束删除 |
 | `python -m backend.manage recheck-once` | 立即处理排队的重检任务后退出（worker 停止时排查用） |
+| `python -m backend.manage import-runs <json> [Run ...]` | 从结构化解析结果（上传任务返回的 JSON，不是 PDF）按 Run 存为草稿；地图候选用 `MAP_DATA_DIR` 生成。文件只读一次、不入库，重复执行返回同一草稿 |
+
+### 用结构化数据验证重检（不上传 PDF）
+
+服务器上没有测试 Run 时，在私有环境把解析结果导出为 JSON，复制到服务器私有临时目录（不放 Nginx 目录、不进仓库），然后：
+
+1. `import-runs <json> <Run>` 存为草稿，记下返回的 `version_id`，随后删除 JSON。
+2. 在草稿页逐点确认位置（或用点位 API），保存后重检自动排队。
+3. `recheck-once` 处理队列；在草稿页“路线检查”或 `GET versions/<id>/checks` 核对每段结果和问题。
+
+数据库只保存所选 Run 的路线、路点和加密学生资料；不保存 PDF，也不保存整份解析结果。
 
 ## 备份集
 

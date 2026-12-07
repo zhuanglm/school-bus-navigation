@@ -122,7 +122,7 @@ parse_results = Table(
     fk('source_file_id', 'source_files.id'),
     Column('adapter', Text, nullable=False), Column('adapter_version', Text, nullable=False),
     Column('schema_version', Text, nullable=False),
-    # The full parser output contains student data, so it is stored encrypted.
+    # Upload header and context only (encrypted); no Run content, no students, no PDF.
     Column('enc_payload', LargeBinary, nullable=False), Column('key_version', Integer, nullable=False),
     Column('validation_json', Text, nullable=False, server_default='{}'), ts('created_at'))
 

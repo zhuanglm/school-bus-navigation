@@ -32,7 +32,7 @@ from .review import queue_recheck
 from .store import canonical_hash
 from prototype.road_geometry import meters
 
-ALGORITHM = 'recheck-1'
+ALGORITHM = 'recheck-2'  # 2: per-road route-book distances
 STALE_RUNNING = timedelta(minutes=10)
 ATTACH_M = 50          # a stop further than this from its route-book road is not on that road
 DISTANCE_TOLERANCE = (50, .10)  # metres, share of the route-book distance (rounding in the PDF)
@@ -166,13 +166,19 @@ def check_run(roads, data, inputs):
         res = dict(geometry=seg['coordinates'], road_sequence=seg.get('road_sequence'),
                    distance_m=seg.get('distance_m'))
         book = [m['dist_m'] for m in inp['moves']]
+        mismatch = {}
         if book and all(d is not None for d in book):
             expected = sum(book)
             limit = max(DISTANCE_TOLERANCE[0], expected * DISTANCE_TOLERANCE[1])
             res['route_book_m'] = round(expected, 1)
             if abs(seg['distance_m'] - expected) > limit:
-                found.append(dict(kind='DISTANCE_MISMATCH', route_book_m=round(expected, 1),
-                                  map_m=seg['distance_m'], limit_m=round(limit, 1)))
+                mismatch.update(route_book_m=round(expected, 1), map_m=seg['distance_m'], limit_m=round(limit, 1))
+        # The preview's per-road check: a segment total can agree while single roads do not.
+        res['per_road'] = seg.get('per_road')
+        if seg.get('distance_warnings'):
+            mismatch['roads'] = seg['distance_warnings']
+        if mismatch:  # one difference per segment, accepted once with one basis
+            found.append(dict(kind='DISTANCE_MISMATCH', **mismatch))
         results[sid] = dict(res, state='CONFLICT' if found else 'PASSED', conflicts=found)
     return results, run
 
@@ -309,7 +315,7 @@ def run_once(engine, roads_factory, network=None):
                     created_at=now))
             edges = dict(status='checked' if res['state'] in ('PASSED', 'CONFLICT') else 'not_checked',
                          road_sequence=res.get('road_sequence'), distance_m=res.get('distance_m'),
-                         route_book_m=res.get('route_book_m'), turns_verified=False, error=res.get('error'))
+                         route_book_m=res.get('route_book_m'), per_road=res.get('per_road'), turns_verified=False, error=res.get('error'))
             values = dict(check_state=res['state'], input_revision=job.input_revision,
                           input_hash=inputs[sid]['hash'], network_version=inputs[sid]['network'],
                           profile_version=f"{v.body_group_confirmed}:{inputs[sid]['u_turn']}",

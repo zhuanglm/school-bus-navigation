@@ -75,6 +75,13 @@ class RunPersistenceTest(StorageCase, unittest.TestCase):
         self.assertEqual((v0.body_group_confirmed, v0.wheelchair_confirmed), ('MINIBUS', True))
         self.assertEqual((v1.body_group_confirmed, v1.wheelchair_confirmed), ('BIG_YELLOW', None))
         self.assertNotIn(b'Fictional', raw)  # students stored only encrypted
+        # The upload record keeps no Run content: only header/context, never the whole parse.
+        with self.engine.connect() as conn:
+            row = conn.execute(select(parse_results)).one()
+        stored = self.cipher.decrypt_json(row.enc_payload, self.cipher.context(
+            'parse_results', 'enc_payload', row.id, row.source_file_id))
+        self.assertNotIn('runs', stored)
+        self.assertNotIn('Example, Fictional', json.dumps(stored))  # no student names
 
     def test_saved_runs_survive_restart_and_memory_expiry(self):
         job, _ = self.upload()
@@ -84,9 +91,11 @@ class RunPersistenceTest(StorageCase, unittest.TestCase):
         self.assertEqual([c['run'] for c in cards], ['SYN.001'])
         self.assertEqual(cards[0]['drafts'][0]['version_id'], receipt['version_id'])
         self.assertNotIn('Fictional', json.dumps(cards))
-        # Another Run of the same upload is still saveable from the stored snapshot.
+        # Unsaved Runs were never stored: after expiry they need a new upload.
         later = self.save(job, 1, 'k2', client=restarted)
-        self.assertEqual(later.status_code, 200, later.get_json())
+        self.assertEqual((later.status_code, later.get_json()['error']), (410, 'expired'))
+        # The saved Run reopens from its own rows, not from a stored parse result.
+        self.assertEqual(restarted.get(f"/api/versions/{receipt['version_id']}").status_code, 200)
         # A job never saved before expiry cannot be rebuilt from the client.
         self.assertEqual(restarted.post('/api/jobs/unknown/runs/0/save', json={'body_group': 'MINIBUS',
                                         'wheelchair_accessible': None}, headers={'Idempotency-Key': 'x'}).status_code, 410)

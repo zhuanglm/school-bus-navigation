@@ -89,10 +89,12 @@ def _audit(conn, actor, action, object_type, object_id, version_id=None, operati
 # --- Upload snapshot ----------------------------------------------------------
 
 def ensure_upload(conn, cipher, actor, job_id, job):
-    """Persist the server-side parse snapshot of a job once (first Run save).
+    """Record the upload once (first Run save): source metadata and per-Run outcomes.
 
-    The PDF is not stored; only its hash and the encrypted parse result. After
-    this, the job's other Runs stay saveable even when the in-memory job expires.
+    Neither the PDF nor the whole parse result is stored. The encrypted payload
+    keeps only the upload header and context; a Run's route, waypoints and
+    students enter the database only when that Run is saved. Unsaved Runs need
+    the live job (or a new upload) once the in-memory job expires.
     """
     existing = conn.execute(select(processing_jobs).where(processing_jobs.c.id == job_id)).first()
     if existing:
@@ -114,7 +116,8 @@ def ensure_upload(conn, cipher, actor, job_id, job):
         id=source, sha256=job['sha256'], size_bytes=job['size'], uploaded_by=actor, uploaded_at=now,
         authority_operator_id=ao.id, disposition='ACCEPTED', temp_state='CLEANED', temp_cleaned_at=now))
     parse = new_id()
-    blob, key_version = cipher.encrypt_json(result, cipher.context('parse_results', 'enc_payload', parse, source))
+    summary = {k: result.get(k) for k in ('header', 'schema_version', 'upload_context', 'upload_preferences')}
+    blob, key_version = cipher.encrypt_json(summary, cipher.context('parse_results', 'enc_payload', parse, source))
     conn.execute(parse_results.insert().values(
         id=parse, source_file_id=source, adapter=ADAPTER, adapter_version=ADAPTER_VERSION,
         schema_version=result.get('schema_version', 'unknown'), enc_payload=blob, key_version=key_version,
@@ -172,19 +175,22 @@ def save_run(engine, cipher, actor_login, job_id, run_index, idem_key, choice, j
             raise StoreError('run_not_found', 404)
         if run_row.outcome == 'PARSE_FAILED':
             raise StoreError('run_parse_failed', 422)
-        receipt = _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, idem_key)
+        live = (job or {}).get('result') if job and job.get('owner') == actor_login else None
+        receipt = _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, idem_key,
+                                   live['runs'][run_index] if live else None)
         _remember(conn, actor, 'save_run', resource, idem_key, req, receipt)
         return receipt
 
 
-def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, operation):
+def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, operation, run=None):
     # Restore: the same upload Run already has this actor's open draft.
     if run_row.workspace_version_id:
         draft = conn.execute(select(trip_versions).where(trip_versions.c.id == run_row.workspace_version_id)).first()
         if draft and draft.created_by == actor and draft.content_state == 'DRAFT':
             return _receipt(conn, draft, run_row, 'RESTORED')
+    if run is None:  # the Run itself was never stored: it lives only in the live upload job
+        raise StoreError('expired', 410)
     parsed = load_parse(conn, cipher, run_row.parse_result_id)
-    run = parsed['runs'][run_row.run_index]
     header = parsed.get('header') or {}
     source = conn.execute(select(source_files).where(source_files.c.id == run_row.source_file_id)).first()
     ao = source.authority_operator_id

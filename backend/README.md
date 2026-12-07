@@ -46,6 +46,6 @@ API 前缀 `/school-nav/api/`：`GET health`、`POST uploads`、`GET jobs/<id>`�
 
 2026-12-07 按 Run 保存：上传结果每个 Run 可单独保存为服务器草稿；`/school-nav/upload/library` 列出有权访问的 Run（无学生资料），`version?id=` 打开已保存版本。接口：`POST jobs/<id>/runs/<n>/save`（`X-Job-Token`、`Idempotency-Key`）、`GET library`、`GET versions/<id>`、`GET versions/<id>/stops/<stop>/students`（按站解密，`no-store`）、`PUT versions/<id>/vehicle`（`If-Match`、`Idempotency-Key`）。未配置数据库时这些接口返回 503 `storage_disabled`。
 
-2026-12-07 逐点确认：`PATCH versions/<id>/points/<point>`（`If-Match`、`Idempotency-Key`；`action` 为 `SAVE_SELECTION`／`CONFIRM`／`REOPEN`，`candidate_id` 或 `manual_position` 二选一，`basis.text`，可选 `role`）、`POST versions/<id>/conflicts/<conflict>/accept`、`POST versions/<id>/recheck`、`GET versions/<id>/checks`。重检由 `python -m backend.manage recheck-worker` 处理（需要 `MAP_DATA_DIR`），开发时可用 `recheck-once`。
+2026-12-07 逐点确认：`PATCH versions/<id>/points/<point>`（`If-Match`、`Idempotency-Key`；`action` 为 `SAVE_SELECTION`／`CONFIRM`／`REOPEN`，`candidate_id` 或 `manual_position` 二选一，`basis.text`，可选 `role`）、`POST versions/<id>/conflicts/<conflict>/accept`、`POST versions/<id>/recheck`、`GET versions/<id>/checks`。重检由 `python -m backend.manage recheck-worker` 处理（需要 `MAP_DATA_DIR`），开发时可用 `recheck-once`。服务器验证可用 `import-runs <json>` 从结构化解析结果存草稿，不需要 PDF。
 
 2026-12-07 批准与生效：`GET versions/<id>/approval`（闸门清单）、`POST versions/<id>/approve`（`If-Match`、`Idempotency-Key`、`effective_from`、`expected_active_version_id`）、`POST versions/<id>/activate`（未来版本到日期后人工启用）、`POST versions/<id>/revisions`（从冻结版本建立本人修订草稿）。

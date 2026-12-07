@@ -9,6 +9,7 @@
   verify-backup SET IDENTITY   decrypt a set in a temp dir and verify it
   recheck-worker   run queued route rechecks until stopped (MAP_DATA_DIR = local road snapshot)
   recheck-once     run queued route rechecks once and exit
+  import-runs FILE [RUN ...]   save Runs from a structured parse-result JSON (no PDF) as drafts
 
 Configuration (environment, never committed):
   SCHOOL_NAV_DATABASE_URL   sqlite:////var/lib/school-nav/db/nav.sqlite3
@@ -87,6 +88,38 @@ def run_backup():
     return dict(set_id=set_id, pruned=len(deleted), alembic_revision=manifest['alembic_revision'])
 
 
+def import_runs(engine, path, wanted, login=None, cipher=None):
+    """Save Runs from a structured parse result (the JSON the upload job returns), not from a PDF.
+
+    For verification and test data on a server: the file is read once and not
+    kept; only the chosen Runs enter the database, exactly as a Save from the
+    preview would store them. Map candidates are built from MAP_DATA_DIR when
+    the file has none, as the upload worker does.
+    """
+    import copy
+    import hashlib
+    from .map_builder import add_maps
+    from .store import save_run
+    raw = Path(path).read_bytes()
+    result = json.loads(raw)
+    if not all('map' in r for r in result['runs'] if not r.get('error')):
+        add_maps(result)
+    login = login or os.environ.get('UPLOAD_USER', 'raymond')
+    digest = hashlib.sha256(raw).hexdigest()
+    job = dict(owner=login, sha256=digest, size=len(raw), result=result)
+    labels = [r.get('run') for r in result['runs']]
+    chosen = [labels.index(w) for w in wanted] if wanted else range(len(labels))
+    cipher = cipher or FieldCipher.from_directory()
+    prefs = result.get('upload_preferences') or {}
+    out = []
+    for index in chosen:
+        receipt = save_run(engine, cipher, login, 'import-' + digest[:32], index, f'import-{digest[:32]}-{index}',
+                           dict(body_group=prefs.get('vehicle_body_group', 'UNKNOWN'),
+                                wheelchair_accessible=prefs.get('wheelchair_accessible')), copy.deepcopy(job))
+        out.append(dict(run=labels[index], version_id=receipt['version_id'], outcome=receipt['outcome']))
+    return out
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv:
@@ -137,6 +170,9 @@ def main(argv=None):
             pass
         print(json.dumps(backup.verify_restore(backup.make_target(kind, location), args[0], args[1],
                                                state_dir(), cipher)))
+        return 0
+    if cmd == 'import-runs':
+        print(json.dumps(import_runs(engine, args[0], args[1:])))
         return 0
     if cmd in ('recheck-worker', 'recheck-once'):
         from .map_builder import RoadMap

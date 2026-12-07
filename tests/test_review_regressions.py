@@ -131,6 +131,83 @@ class SchoolAccessTest(RegressionCase, unittest.TestCase):
         self.assertEqual(json.loads(segment.edges_json)['road_sequence'][0], 'EXAMPLE ROAD')
 
 
+class PerRoadDistanceTest(RegressionCase, unittest.TestCase):
+    """The preview flags per-road differences on a school approach; the recheck must not pass them on the total."""
+
+    def setUp(self):
+        super().setUp()
+        # Route book: 135 m on the public road (map: 100 m) and 50 m on the access road (map: 50 m).
+        # Total 185 m against 150 m stays inside max(50 m, 10%), so only the per-road check catches it.
+        self.save(['FIRST', 'DEMO SCHOOL ACC'], [
+            stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 135),
+            move(3, 'Turn Left', 'DEMO SCHOOL ACC', 'NW', 50), stop(2, 4, '')])
+        self.pin(0, A, 'a')
+        self.pin(1, SCHOOL, 'b')
+        self.drain()
+
+    def test_per_road_difference_is_a_blocking_distance_conflict(self):
+        [segment] = self.segments()
+        self.assertEqual(segment.check_state, 'CONFLICT')
+        [issue] = [json.loads(c.detail_json) for c in self.open('DISTANCE_MISMATCH')]
+        self.assertNotIn('route_book_m', issue)  # the segment total alone agrees
+        self.assertEqual([(r['road'], r['expected_m'], round(r['matched_m'])) for r in issue['roads']],
+                         [('EXAMPLE RD', 135, 100)])
+        per_road = json.loads(segment.edges_json)['per_road']
+        self.assertEqual([r['road'] for r in per_road], ['EXAMPLE RD', 'DEMO SCHOOL ACC'])
+
+    def accept(self, rows):
+        for c in rows:
+            accept_conflict(self.engine, 'tester', self.version, c.id, self.revision(), 'x' + c.id,
+                            dict(text='Checked on site: route-book distance includes the loop'))
+
+    def test_approval_waits_until_the_difference_is_accepted_with_a_basis(self):
+        from backend.store import StoreError
+        self.accept([c for c in self.open() if c.kind != 'DISTANCE_MISMATCH'])
+        with self.assertRaises(StoreError) as refused:
+            approve(self.engine, 'tester', self.version, self.revision(), 'k1', {})
+        items = {i['code']: i['ok'] for i in refused.exception.extra['items']}
+        self.assertFalse(items['no_blocking_issues'])
+        for c in self.open():
+            accept_conflict(self.engine, 'tester', self.version, c.id, self.revision(), 'x' + c.id,
+                            dict(text='Checked on site: route-book distance includes the loop'))
+        receipt = approve(self.engine, 'tester', self.version, self.revision(), 'k2', {})
+        self.assertIn(receipt['lifecycle_state'], ('ACTIVE', 'PENDING_EFFECTIVE'))
+
+
+class StructuredImportTest(RegressionCase, unittest.TestCase):
+    """Server verification path: structured Run data in, recheck on the database Run, no PDF anywhere."""
+
+    def test_imported_run_rechecks_like_a_saved_one(self):
+        from backend.db.schema import parse_results, source_files
+        from backend.manage import import_runs
+        steps = [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 135),
+                 move(3, 'Turn Left', 'DEMO SCHOOL ACC', 'NW', 50), stop(2, 4, '')]
+        stops = [dict(seq=i + 1, name=n, raw=n, time='7:00 AM', students=[]) for i, n in
+                 enumerate(['FIRST', 'DEMO SCHOOL ACC'])]
+        result = dict(upload_context=dict(authority=dict(code='OSTA'), operator=dict(code='VOYAGO')),
+                      upload_preferences=dict(vehicle_body_group='BIG_YELLOW'), header=dict(route='V99'),
+                      schema_version='test', generated=[],
+                      runs=[dict(run='SYN.901', description='AM', steps=steps, stops=stops, checks=dict(ok=True))])
+        path = Path(self.maps.name, 'structured.json')
+        path.write_text(json.dumps(result))
+        [receipt] = import_runs(self.engine, str(path), ['SYN.901'], login='tester', cipher=self.cipher)
+        self.assertEqual(import_runs(self.engine, str(path), ['SYN.901'], login='tester', cipher=self.cipher),
+                         [receipt])  # re-running is idempotent
+        self.version = receipt['version_id']
+        self.points = [s['point_id'] for s in self.view()['run']['stops']]
+        self.pin(0, A, 'a')
+        self.pin(1, SCHOOL, 'b')
+        self.drain()
+        self.assertEqual([c.kind for c in self.open('DISTANCE_MISMATCH')], ['DISTANCE_MISMATCH'])
+        with self.engine.connect() as conn:
+            source = conn.execute(select(source_files)).one()
+            stored = conn.execute(select(parse_results)).one()
+        self.assertEqual(source.temp_state, 'CLEANED')
+        payload = self.cipher.decrypt_json(stored.enc_payload, self.cipher.context(
+            'parse_results', 'enc_payload', stored.id, stored.source_file_id))
+        self.assertNotIn('runs', payload)
+
+
 class RecordedDateTest(RegressionCase, unittest.TestCase):
     def ready(self):
         self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')])
