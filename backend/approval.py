@@ -41,6 +41,15 @@ def _granted(conn, actor, trip_id):
         (trip_grants.c.valid_until.is_(None)) | (trip_grants.c.valid_until > utcnow()))).first() is not None
 
 
+def effective_dates(conn, v):
+    """Effective-change dates recorded for this version: the confirmed date, and any not yet confirmed."""
+    rows = conn.execute(select(version_dates).where(version_dates.c.version_id == v.id,
+                                                    version_dates.c.kind == 'EFFECTIVE_CHANGE')).all()
+    confirmed = sorted(r.normalized for r in rows if r.state == 'CONFIRMED')
+    unclear = [r.id for r in rows if r.state != 'CONFIRMED']
+    return (confirmed[-1] if confirmed else None), unclear
+
+
 def gate(conn, actor, v):
     """The approval checklist for the current revision. Every item is checked; nothing is skipped."""
     from .recheck import segment_inputs
@@ -65,6 +74,9 @@ def gate(conn, actor, v):
              dict(code='no_blocking_issues', ok=not blocking, count=len(blocking),
                   kinds=sorted({b.kind for b in blocking})),
              dict(code='access', ok=_granted(conn, actor, v.trip_id), count=0)]
+    _, unclear = effective_dates(conn, v)
+    # A date whose meaning is not confirmed must not let the version start now (PRD 7.5).
+    items.append(dict(code='effective_date_confirmed', ok=not unclear, count=len(unclear)))
     return items
 
 
@@ -78,6 +90,7 @@ def approval_status(engine, actor_login, version_id):
                    active_version_id=_active(conn, v.trip_id), base_version_id=v.base_version_id,
                    today=today.isoformat(), timezone=tz)
         if v.content_state == 'DRAFT' and v.created_by == actor:
+            out['required_effective_from'] = effective_dates(conn, v)[0]
             out['items'] = gate(conn, actor, v)
             out['ready'] = all(i['ok'] for i in out['items'])
         out['can_activate'] = (v.lifecycle_state == 'PENDING_EFFECTIVE' and v.effective_from is not None
@@ -166,6 +179,12 @@ def approve(engine, actor_login, version_id, expected_revision, idem_key, body, 
         items = gate(conn, actor, v)
         if not all(i['ok'] for i in items):
             raise StoreError('approval_blocked', 409, items=items)  # the draft stays as it is
+        recorded, _ = effective_dates(conn, v)
+        if recorded is not None:
+            # The confirmed date in the version wins; a different date in the request is refused, not merged.
+            if effective is not None and effective != recorded:
+                raise StoreError('effective_date_mismatch', 409, effective_from=recorded)
+            effective = recorded
         today, tz = authority_today(conn, v.trip_id, now)
         future = effective is not None and date.fromisoformat(effective) > today
         profile = conn.execute(select(vehicle_routing_profiles).where(

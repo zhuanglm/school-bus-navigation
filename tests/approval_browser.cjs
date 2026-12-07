@@ -8,7 +8,7 @@ const [base,version]=process.argv.slice(2);
  const errors=[];page.on('pageerror',e=>{if(errors.length<20)errors.push(e.message);});
  try{
   await page.goto(`${base}/version?id=${version}`);await page.waitForSelector('.approval-items');
-  assert.equal((await page.textContent('.approval-items')).match(/✓/g).length,4);
+  assert.equal((await page.textContent('.approval-items')).match(/✓/g).length,5);
   await page.click('text=批准整条路线');await page.waitForFunction(()=>/已批准并冻结/.test(document.querySelector('#approval').textContent));
   assert.match(await page.textContent('#title'),/当前生效/);
   assert.equal(await page.isVisible('.review-panel'),false);  // frozen: no editing controls

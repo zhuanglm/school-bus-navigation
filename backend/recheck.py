@@ -5,25 +5,32 @@ outside any write transaction, then written back only if the draft revision is
 still the one the job was queued for; otherwise its result is discarded and a
 job for the current revision is queued. Confirmed positions are never moved.
 
-This is the first-version gate, not a navigation engine: it checks the stop
-positions against the route-book road order, directions, turn actions and
-distances on the local OSM snapshot. Turn-restriction relations and vehicle
-dimensions are not verified and are reported as an explicit open item.
+Checks reuse the validated route builder (map_builder.RoadMap.build) on the
+saved Run: the same road resolution, school-access aliases and bindings,
+arrival-heading and turn constraints, and anchor inference as the upload
+preview. The only difference is that a user-chosen position replaces the
+located one, attached to the same roads and marked so the builder never
+moves it. Distance and U-turn policy are compared on top of that result.
+Turn-restriction relations and vehicle dimensions are not verified and are
+reported as an explicit open item.
 """
+import copy
 import hashlib
 import json
 import logging
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import select
 
 from .db import new_id, utcnow, write_tx
-from .db.schema import (conflicts, point_candidates, processing_jobs, trip_versions, vehicle_routing_profiles,
+from .db.schema import (conflicts, trips, point_candidates, processing_jobs, trip_versions, vehicle_routing_profiles,
                         version_moves, version_points, version_segments, version_steps, version_stops)
 from .review import queue_recheck
 from .store import canonical_hash
+from prototype.road_geometry import meters
 
 ALGORITHM = 'recheck-1'
 STALE_RUNNING = timedelta(minutes=10)
@@ -41,81 +48,133 @@ def map_fingerprint(folder):
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
 
 
+def run_input(conn, v):
+    """The Run in the parser's own shape, rebuilt from the saved version, and the user-chosen positions."""
+    stops = {s.step_id: s for s in conn.execute(select(version_stops).where(version_stops.c.version_id == v.id))}
+    moves = {m.step_id: m for m in conn.execute(select(version_moves).where(version_moves.c.version_id == v.id))}
+    points = conn.execute(select(version_points).where(version_points.c.version_id == v.id)).all()
+    steps, run_stops = [], []
+    for st in conn.execute(select(version_steps).where(version_steps.c.version_id == v.id)
+                           .order_by(version_steps.c.step_seq)):
+        if st.kind == 'STOP':
+            s = stops[st.id]
+            steps.append(dict(kind='stop', seq=s.stop_seq, step_seq=st.step_seq, time=s.planned_time_raw,
+                              page=s.source_page))
+            run_stops.append(dict(seq=s.stop_seq, name=s.base_name or s.name_raw, raw=s.name_raw,
+                                  intersection_qualifier=s.corner, crossing=s.crossing, load=s.rider_count,
+                                  time=s.planned_time_raw, page=s.source_page))
+        else:
+            m = moves[st.id]
+            steps.append(dict(kind='move', step_seq=st.step_seq, time=m.time_raw, action=m.action_raw,
+                              road=m.road_raw, dir=m.direction, dist=m.distance_raw, dist_m=m.distance_m,
+                              page=m.source_page, between_stops=[m.prev_stop_seq, m.next_stop_seq]))
+    seq_of = {s.id: s.stop_seq for s in stops.values()}
+    by_seq = {seq_of[p.stop_id]: p for p in points if p.stop_id}
+    pinned = {seq: [p.selected_lon, p.selected_lat] for seq, p in by_seq.items() if p.selected_lon is not None}
+    trip_run = conn.execute(select(trips.c.full_run).where(trips.c.id == v.trip_id)).scalar()
+    return dict(run=dict(run=trip_run, stops=run_stops, steps=steps), pinned=pinned, points=by_seq)
+
+
 def segment_inputs(conn, v, network=None):
-    """Everything a segment check depends on, with its hash."""
+    """Everything the checks depend on, hashed per segment.
+
+    Segments are not independent: the validated route builder uses the
+    previous segment's arrival heading and anchor-based inference, so every
+    segment's input covers the whole Run (positions, steps, vehicle, map).
+    """
     network = network or map_fingerprint(os.environ.get('MAP_DATA_DIR'))
-    points = {p.id: p for p in conn.execute(select(version_points).where(version_points.c.version_id == v.id))}
-    moves = conn.execute(select(version_moves, version_steps.c.step_seq)
-                         .join(version_steps, version_steps.c.id == version_moves.c.step_id)
-                         .where(version_moves.c.version_id == v.id).order_by(version_steps.c.step_seq)).all()
+    data = run_input(conn, v)
     policy = conn.execute(select(vehicle_routing_profiles.c.u_turn_policy).where(
         vehicle_routing_profiles.c.body_group == v.body_group_confirmed)
         .order_by(vehicle_routing_profiles.c.version.desc())).scalar() or 'FORBID_PUBLIC_ROAD'
+    whole = canonical_hash(dict(run=data['run'], pinned=sorted(data['pinned'].items()),
+                                roles=sorted((seq, p.point_role) for seq, p in data['points'].items()),
+                                body_group=v.body_group_confirmed, u_turn=policy, network=network,
+                                algorithm=ALGORITHM))
+    seq_of_point = {p.id: seq for seq, p in data['points'].items()}
     out = {}
     for seg in conn.execute(select(version_segments).where(version_segments.c.version_id == v.id)):
-        ends = []
-        for pid in (seg.from_point_id, seg.to_point_id):
-            p = points[pid]
-            ends.append(dict(id=pid, role=p.point_role, state=p.location_state,
-                             position=[p.selected_lon, p.selected_lat] if p.selected_lon is not None else None))
-        legs = [dict(step_seq=m.step_seq, action=m.action_raw, road=m.road_raw, dir=m.direction,
-                     dist=m.distance_raw, dist_m=m.distance_m)
-                for m in moves if seg.step_from < m.step_seq < seg.step_to]
-        data = dict(start=ends[0], end=ends[1], moves=legs, body_group=v.body_group_confirmed, u_turn=policy,
-                    network=network, algorithm=ALGORITHM)
-        hashed = dict(data, start={k: ends[0][k] for k in ('role', 'position')},
-                      end={k: ends[1][k] for k in ('role', 'position')})
-        out[seg.id] = dict(data, hash=canonical_hash(hashed))
+        legs = [m for m in data['run']['steps'] if m['kind'] == 'move' and seg.step_from < m['step_seq'] < seg.step_to]
+        out[seg.id] = dict(from_stop=seq_of_point.get(seg.from_point_id), to_stop=seq_of_point.get(seg.to_point_id),
+                           moves=legs, u_turn=policy, network=network,
+                           hash=canonical_hash(dict(whole=whole, segment=[seg.from_point_id, seg.to_point_id])))
     return out
 
 
-def check_segment(roads, inp):
-    """One segment against the route book. Returns state, conflicts and geometry; never invents a road."""
-    found = []
-    if not inp['start']['position'] or not inp['end']['position']:
-        return dict(state='CONFLICT', conflicts=[dict(kind='UNLOCATED', reason='endpoint_without_position')])
-    for move in inp['moves']:
-        if 'U-TURN' in (move['action'] or '').upper().replace(' ', '-') or 'UTURN' in (move['action'] or '').upper():
-            found.append(dict(kind='U_TURN', step_seq=move['step_seq'],
-                              acceptable=inp['u_turn'] != 'FORBID_PUBLIC_ROAD',
-                              reason='forbidden_for_vehicle' if inp['u_turn'] == 'FORBID_PUBLIC_ROAD'
-                              else 'evidence_required'))
-    if roads is None:
-        return dict(state='FAILED', error='map_unavailable', conflicts=found)
-    allowed, path_moves = [], []
-    for move in inp['moves']:
-        road = roads.road(move['road'] or '')
-        if not road:
-            return dict(state='CONFLICT', conflicts=found + [dict(kind='MISSING_ROAD', step_seq=move['step_seq'],
-                                                                   road_raw=move['road'])])
-        if not allowed or allowed[-1] != road:
-            allowed.append(road)
-        path_moves.append(dict(road=move['road'], dir=move['dir'], action=move['action']))
-    if not allowed:
-        return dict(state='CONFLICT', conflicts=found + [dict(kind='MISSING_ROAD', reason='no_road_instructions')])
-    start = roads.attach(inp['start']['position'], allowed[0], max_offset=ATTACH_M)
-    end = roads.attach(inp['end']['position'], allowed[-1], max_offset=ATTACH_M)
-    if not start or not end:
-        return dict(state='CONFLICT', conflicts=found + [dict(
-            kind='MISSING_ROAD', reason='point_not_on_route_book_road',
-            endpoint='start' if not start else 'end', road=allowed[0] if not start else allowed[-1])])
+def _pin(roads, pinned):
+    """Route the validated builder through the user's positions without changing its own logic.
+
+    The builder's own locate() still runs first, so school-access aliases and
+    road bindings are created exactly as in the upload preview. A chosen
+    position then replaces the located one, attached to the same roads.
+    reference_status marks it as fixed so route-book comparison never moves it.
+    """
+    original = roads.locate
+
+    def locate(stop, access_roads=(), approach_roads=()):
+        found = original(stop, access_roads, approach_roads)
+        position = pinned.get(stop['seq'])
+        if position is None:
+            return found
+        options = [found.get('access_road'), *(roads.road(r) for r in access_roads), *approach_roads]
+        for road in dict.fromkeys(r for r in options if r):
+            hit = roads.attach(position, road, max_offset=ATTACH_M)
+            if hit:
+                return dict(status='user_selected_position', reference_status='user_selected', node=hit[0],
+                            coordinates=hit[1], road=road, offset_m=round(hit[2], 1), selected=position)
+        return dict(status='unresolved', reason='point_not_on_route_book_road', reference_status='user_selected',
+                    selected=position, roads=[r for r in options if r])
+    roads.locate = locate
+    return original
+
+
+def check_run(roads, data, inputs):
+    """Run the validated builder on the saved Run with the chosen positions, then read off each segment."""
+    run = copy.deepcopy(data['run'])
+    pinned = data['pinned']
+    _pin(roads, pinned)
     try:
-        line, distance = roads.path(start[0], end[0], allowed, moves=path_moves)
-        if len(line) < 2:
-            raise ValueError('empty_path')
-    except ValueError as error:
-        return dict(state='CONFLICT', conflicts=found + [dict(kind='DISCONNECTED', reason=str(error) or 'no_path',
-                                                               road_sequence=allowed)])
-    book = [m['dist_m'] for m in inp['moves']]
-    result = dict(geometry=line, road_sequence=allowed, distance_m=round(distance, 1))
-    if all(d is not None for d in book):
-        expected = sum(book)
-        limit = max(DISTANCE_TOLERANCE[0], expected * DISTANCE_TOLERANCE[1])
-        result['route_book_m'] = round(expected, 1)
-        if abs(distance - expected) > limit:
-            found.append(dict(kind='DISTANCE_MISMATCH', route_book_m=round(expected, 1),
-                              map_m=round(distance, 1), limit_m=round(limit, 1)))
-    return dict(result, state='CONFLICT' if found else 'PASSED', conflicts=found)
+        roads.build(run)
+    finally:
+        del roads.locate  # back to the class method
+    by_pair = {(s['from_stop'], s['to_stop']): s for s in run['map']['segments']}
+    stops = {s['seq']: s for s in run['stops']}
+    for seq in pinned:  # the builder must never have moved a chosen position
+        assert stops[seq]['map'].get('reference_status') == 'user_selected', seq
+    results = {}
+    for sid, inp in inputs.items():
+        found = [dict(kind='U_TURN', step_seq=m['step_seq'], acceptable=inp['u_turn'] != 'FORBID_PUBLIC_ROAD',
+                      reason='forbidden_for_vehicle' if inp['u_turn'] == 'FORBID_PUBLIC_ROAD' else 'evidence_required')
+                 for m in inp['moves'] if re.search(r'U[- ]?TURN', (m['action'] or '').upper())]
+        ends = [stops.get(inp['from_stop']), stops.get(inp['to_stop'])]
+        if any(e is None or e['seq'] not in pinned for e in ends):
+            results[sid] = dict(state='CONFLICT', conflicts=found + [dict(kind='UNLOCATED',
+                                                                          reason='endpoint_without_position')])
+            continue
+        loose = [e['seq'] for e in ends if 'node' not in e['map']]
+        if loose:
+            results[sid] = dict(state='CONFLICT', conflicts=found + [dict(kind='MISSING_ROAD',
+                                                                          reason='point_not_on_route_book_road',
+                                                                          stops=loose)])
+            continue
+        seg = by_pair.get((inp['from_stop'], inp['to_stop']), {})
+        if not seg.get('coordinates'):
+            reason = seg.get('reason') or 'no_path'
+            kind = 'MISSING_ROAD' if reason == 'missing_road_instructions' else 'DISCONNECTED'
+            results[sid] = dict(state='CONFLICT', conflicts=found + [dict(kind=kind, reason=reason)])
+            continue
+        res = dict(geometry=seg['coordinates'], road_sequence=seg.get('road_sequence'),
+                   distance_m=seg.get('distance_m'))
+        book = [m['dist_m'] for m in inp['moves']]
+        if book and all(d is not None for d in book):
+            expected = sum(book)
+            limit = max(DISTANCE_TOLERANCE[0], expected * DISTANCE_TOLERANCE[1])
+            res['route_book_m'] = round(expected, 1)
+            if abs(seg['distance_m'] - expected) > limit:
+                found.append(dict(kind='DISTANCE_MISMATCH', route_book_m=round(expected, 1),
+                                  map_m=seg['distance_m'], limit_m=round(limit, 1)))
+        results[sid] = dict(res, state='CONFLICT' if found else 'PASSED', conflicts=found)
+    return results, run
 
 
 def _claim(engine, now=None):
@@ -140,54 +199,64 @@ def _current(conn, job):
     return v if v and v.content_state == 'DRAFT' and v.draft_revision == job.input_revision else None
 
 
+def _points_of(job):
+    return json.loads(job.payload_json or '{}').get('points', [])
+
+
 def _supersede(conn, job):
+    """Discard a job's result. Its pending dependants move to the job for the current revision."""
     conn.execute(processing_jobs.update().where(processing_jobs.c.id == job.id).values(
         state='SUPERSEDED', finished_at=utcnow()))
     v = conn.execute(select(trip_versions).where(trip_versions.c.id == job.version_id)).first()
     if v is None or v.content_state != 'DRAFT':
         return
-    newer = conn.execute(select(processing_jobs.c.id).where(
+    newer = conn.execute(select(processing_jobs).where(
         processing_jobs.c.kind == 'ROUTE_RECHECK', processing_jobs.c.version_id == v.id,
-        processing_jobs.c.input_revision == v.draft_revision,
-        processing_jobs.c.state.in_(('QUEUED', 'RUNNING')))).first()
-    if not newer:
-        queue_recheck(conn, job.owner_id, v.id, v.draft_revision, 'superseded_job_requeue')
+        processing_jobs.c.input_revision == v.draft_revision, processing_jobs.c.state == 'QUEUED')).first()
+    if newer:
+        payload = json.loads(newer.payload_json or '{}')
+        payload['points'] = sorted(set(payload.get('points', [])) | set(_points_of(job)))
+        conn.execute(processing_jobs.update().where(processing_jobs.c.id == newer.id).values(
+            payload_json=json.dumps(payload)))
+    else:
+        queue_recheck(conn, job.owner_id, v.id, v.draft_revision, 'superseded_job_requeue', _points_of(job))
 
 
-def _derive_dependents(roads, conn, v, inputs, changed):
-    """Re-derive route-book distance candidates from moved anchors. Append-only; nothing is moved."""
+def _derive_dependents(roads, built, data, changed, candidates):
+    """Candidates for points inferred from a changed anchor, from the validated builder. Nothing is moved.
+
+    Unchosen points take the builder's own new location. Chosen points keep
+    their position; the builder's inference from the anchor is compared with it.
+    """
     out = []
-    stops = {s.id: s for s in conn.execute(select(version_stops).where(version_stops.c.version_id == v.id))}
-    points = conn.execute(select(version_points).where(version_points.c.version_id == v.id)).all()
-    by_seq = {stops[p.stop_id].stop_seq: p for p in points if p.stop_id}
-    for p in points:
-        if p.id not in changed:
+    stops = {s['seq']: s for s in built['stops']}
+    steps = built['steps']
+    index = {s['seq']: i for i, s in enumerate(steps) if s['kind'] == 'stop'}
+    for seq, point in data['points'].items():
+        if point.id not in changed:
             continue
-        refs = [json.loads(c.evidence_json or '{}') for c in conn.execute(select(point_candidates.c.evidence_json)
-                .where(point_candidates.c.point_id == p.id, point_candidates.c.source_type == 'ROUTE_BOOK_DISTANCE'))]
-        anchors = {r.get('anchor_stop') for r in refs if r.get('anchor_stop') is not None}
-        for seq in anchors:
-            anchor = by_seq.get(seq)
-            if anchor is None or anchor.id not in changed or anchor.selected_lon is None or p.stop_id is None:
+        anchors = {json.loads(c.evidence_json or '{}').get('anchor_stop') for c in candidates.get(point.id, [])
+                   if c.source_type == 'ROUTE_BOOK_DISTANCE'} - {None}
+        for anchor_seq in anchors:
+            anchor = stops.get(anchor_seq)
+            if anchor is None or data['points'].get(anchor_seq) is None or \
+                    data['points'][anchor_seq].id not in changed or 'node' not in anchor['map']:
                 continue
-            seg = next((s for s in inputs.values() if {s['start']['id'], s['end']['id']} == {anchor.id, p.id}), None)
-            if seg is None or not seg['moves'] or any(m['dist_m'] is None for m in seg['moves']):
-                continue
-            backwards = seg['start']['id'] == p.id
-            moves = [dict(road=m['road'], dir=m['dir'], action=m['action'], dist_m=m['dist_m'], dist=m['dist'],
-                          step_seq=m['step_seq']) for m in seg['moves']]
-            if backwards:
-                moves.reverse()
-            road = roads.road(moves[0]['road'] or '')
-            attached = roads.attach([anchor.selected_lon, anchor.selected_lat], road, max_offset=ATTACH_M) if road else None
-            if not attached:
-                continue
-            try:
-                found = roads.infer_from_anchor(dict(seq=seq, map=dict(node=attached[0], coordinates=attached[1])),
-                                                moves, backwards=backwards)
-            except ValueError:
-                found = []
-            out.append((p, seq, found))
+            if seq in data['pinned']:
+                lo, hi = sorted((index[anchor_seq], index[seq]))
+                moves = [m for m in steps[lo + 1:hi] if m['kind'] == 'move']
+                backwards = index[seq] < index[anchor_seq]
+                try:
+                    found = roads.infer_from_anchor(anchor, list(reversed(moves)) if backwards else moves,
+                                                    backwards=backwards)
+                except ValueError:
+                    found = []
+            else:
+                own = stops[seq]['map']
+                found = [dict(coordinates=own['coordinates'], evidence=own.get('inference', {}).get('evidence'),
+                              backwards=own.get('inference', {}).get('backwards'))] \
+                    if own.get('status') == 'distance_inferred_candidate' else []
+            out.append((point, anchor_seq, found))
     return out
 
 
@@ -198,30 +267,31 @@ def run_once(engine, roads_factory, network=None):
         return None
     with engine.connect() as conn:
         v = _current(conn, job)
-        inputs = segment_inputs(conn, v, network) if v else None
-        existing = {s.id: s for s in conn.execute(select(version_segments).where(
-            version_segments.c.version_id == job.version_id))} if v else {}
+        if v is not None:
+            inputs = segment_inputs(conn, v, network)
+            data = run_input(conn, v)
+            candidates = {}
+            for c in conn.execute(select(point_candidates).where(point_candidates.c.version_id == v.id)):
+                candidates.setdefault(c.point_id, []).append(c)
     if v is None:
         with write_tx(engine) as conn:
             _supersede(conn, job)
         return job.id
-    todo = [sid for sid, inp in inputs.items()
-            if existing[sid].input_hash != inp['hash'] or existing[sid].check_state not in ('PASSED', 'CONFLICT')]
-    reused = [sid for sid in inputs if sid not in todo]
     try:
         roads = roads_factory()
     except Exception:  # noqa: BLE001 - a missing map is reported, not hidden
         log.exception('road map unavailable')
         roads = None
-    results = {sid: check_segment(roads, inputs[sid]) for sid in todo}
     derived = []
-    if roads is not None:
+    if roads is None:
+        results = {sid: dict(state='FAILED', error='map_unavailable', conflicts=[]) for sid in inputs}
+    else:
         try:
-            with engine.connect() as conn:
-                derived = _derive_dependents(roads, conn, v, inputs,
-                                              set(json.loads(job.payload_json or '{}').get('points', [])))
-        except Exception:  # noqa: BLE001
-            log.exception('dependent derivation failed')
+            results, built = check_run(roads, data, inputs)
+            derived = _derive_dependents(roads, built, data, set(_points_of(job)), candidates)
+        except Exception:  # noqa: BLE001 - a failed check is visible and retryable, never a pass
+            log.exception('route check failed')
+            results = {sid: dict(state='FAILED', error='check_failed', conflicts=[]) for sid in inputs}
     with write_tx(engine) as conn:
         if _current(conn, job) is None:
             _supersede(conn, job)  # the draft moved on: this result is discarded
@@ -247,16 +317,21 @@ def run_once(engine, roads_factory, network=None):
             if res.get('geometry'):
                 values['geometry_json'] = json.dumps(res['geometry'])
             conn.execute(version_segments.update().where(version_segments.c.id == sid).values(**values))
-        if results and not conn.execute(select(conflicts.c.id).where(
-                conflicts.c.version_id == v.id, conflicts.c.kind == 'CHECK_NOT_IMPLEMENTED',
-                conflicts.c.state.in_(('OPEN', 'ACCEPTED_WITH_BASIS')))).first():
+        if any(r['state'] in ('PASSED', 'CONFLICT') for r in results.values()) and not conn.execute(
+                select(conflicts.c.id).where(
+                    conflicts.c.version_id == v.id, conflicts.c.kind == 'CHECK_NOT_IMPLEMENTED',
+                    conflicts.c.state.in_(('OPEN', 'ACCEPTED_WITH_BASIS')))).first():
             conn.execute(conflicts.insert().values(
                 id=new_id(), version_id=v.id, object_type='VERSION', object_id=v.id, kind='CHECK_NOT_IMPLEMENTED',
                 blocking=True, detail_json=json.dumps(dict(items=['turn_restriction_relations',
                                                                   'vehicle_dimensions'])),
                 input_revision=job.input_revision, created_at=now))
         for point, seq, found in derived:
+            known = [[c.lon, c.lat] for c in candidates.get(point.id, [])]
             for item in found:
+                if any(meters(item['coordinates'], k) < 1 for k in known):
+                    continue
+                known.append(item['coordinates'])
                 conn.execute(point_candidates.insert().values(
                     id=new_id(), version_id=v.id, point_id=point.id, lon=item['coordinates'][0],
                     lat=item['coordinates'][1], source_type='ROUTE_BOOK_DISTANCE', label='re-derived',
@@ -264,7 +339,6 @@ def run_once(engine, roads_factory, network=None):
                                                   evidence=item.get('evidence'), rederived=True)),
                     algorithm_version=ALGORITHM, input_revision=job.input_revision, created_at=now))
             if point.location_state == 'CONFIRMED' and point.selected_lon is not None:
-                from prototype.road_geometry import meters
                 near = [meters([point.selected_lon, point.selected_lat], c['coordinates']) for c in found]
                 conn.execute(conflicts.update().where(
                     conflicts.c.version_id == v.id, conflicts.c.object_type == 'POINT',
@@ -280,7 +354,7 @@ def run_once(engine, roads_factory, network=None):
         states = [r['state'] for r in results.values()]
         state = 'FAILED' if 'FAILED' in states else 'CONFLICT' if 'CONFLICT' in states else 'SUCCEEDED'
         payload = json.loads(job.payload_json or '{}')
-        payload.update(checked=list(results), reused=reused)
+        payload.update(checked=list(results))
         conn.execute(processing_jobs.update().where(processing_jobs.c.id == job.id).values(
             state=state, finished_at=now, payload_json=json.dumps(payload),
             error_code=next((r.get('error') for r in results.values() if r.get('error')), None)))

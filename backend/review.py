@@ -85,6 +85,13 @@ def dependents(conn, version_id, point_id):
 
 def queue_recheck(conn, actor, version_id, revision, reason, points=(), segments=()):
     """Durable job in the caller's transaction. Older queued jobs of this draft are superseded."""
+    # Points still waiting for dependency work in replaced jobs are carried over, never dropped.
+    pending = set(points)
+    for old in conn.execute(select(processing_jobs.c.payload_json).where(
+            processing_jobs.c.kind == 'ROUTE_RECHECK', processing_jobs.c.version_id == version_id,
+            processing_jobs.c.state == 'QUEUED')):
+        pending |= set(json.loads(old.payload_json or '{}').get('points', []))
+    points = sorted(pending)
     conn.execute(processing_jobs.update().where(
         processing_jobs.c.kind == 'ROUTE_RECHECK', processing_jobs.c.version_id == version_id,
         processing_jobs.c.state == 'QUEUED').values(state='SUPERSEDED', finished_at=utcnow()))

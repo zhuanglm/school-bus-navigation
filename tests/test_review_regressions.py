@@ -1,0 +1,208 @@
+"""Regressions from review of persistence PR 4: arrival heading, school access, recorded dates, pending dependants."""
+import json
+import math
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from sqlalchemy import select
+
+from backend.approval import approve
+from backend.db import new_id, utcnow, write_tx
+from backend.db.schema import conflicts, point_candidates, version_dates, version_points, version_segments
+from backend.map_builder import RoadMap
+from backend.recheck import run_once
+from backend.review import accept_conflict, decide_point
+from backend.store import save_run, update_vehicle, version_view
+from storage_helpers import StorageCase, make_cipher
+
+ORIGIN = (-75.7, 45.4)
+COS = math.cos(math.radians(45.4))
+
+
+def offset(point, metres, bearing):
+    """A point `metres` from `point` on a compass bearing (small distances)."""
+    rad = math.radians(bearing)
+    return [point[0] + metres * math.sin(rad) / 111320 / COS, point[1] + metres * math.cos(rad) / 111320]
+
+
+A = list(ORIGIN)
+B = offset(A, 100, 45)
+C = offset(A, 200, 45)
+GATE = offset(B, 25, 315)
+SCHOOL = offset(B, 50, 315)
+
+
+def move(seq, action, road, direction, metres):
+    return dict(kind='move', step_seq=seq, action=action, road=road, dir=direction, dist=f'{metres} m',
+                dist_m=metres, time='7:00 AM')
+
+
+def stop(seq, step_seq, name):
+    return dict(kind='stop', seq=seq, step_seq=step_seq, time='7:00 AM')
+
+
+class RegressionCase(StorageCase):
+    def setUp(self):
+        self.make_db()
+        self.cipher = make_cipher()
+        self.maps = tempfile.TemporaryDirectory()
+        self.addCleanup(self.maps.cleanup)
+        nodes = [dict(type='node', id=i, lon=p[0], lat=p[1]) for i, p in
+                 ((1, A), (2, B), (3, C), (30, GATE), (31, SCHOOL))]
+        nodes.append(dict(type='node', id=99, lon=SCHOOL[0] + .0002, lat=SCHOOL[1] + .0001,
+                          tags=dict(amenity='school', name='Demo School')))
+        ways = [dict(type='way', id=10, nodes=[1, 2, 3], tags=dict(name='Example Road', highway='residential')),
+                dict(type='way', id=20, nodes=[2, 30, 31], tags=dict(highway='service'))]
+        Path(self.maps.name, 'osm-roads.json').write_text(json.dumps(dict(elements=nodes + ways)))
+        os.environ['MAP_DATA_DIR'] = self.maps.name
+        self.addCleanup(os.environ.pop, 'MAP_DATA_DIR', None)
+
+    def tearDown(self):
+        self.drop_db()
+
+    def roads(self):
+        return RoadMap(self.maps.name)
+
+    def drain(self, factory=None):
+        while run_once(self.engine, factory or self.roads):
+            pass
+
+    def save(self, names, steps, key='job'):
+        stops = [dict(seq=i + 1, name=n, raw=n, time='7:00 AM', students=[]) for i, n in enumerate(names)]
+        run = dict(run='SYN.900', description='AM SYNTHETIC', steps=steps, stops=stops, checks=dict(ok=True))
+        job = dict(owner='tester', sha256='0' * 64, size=1, result=dict(
+            upload_context=dict(authority=dict(code='OSTA'), operator=dict(code='VOYAGO')),
+            header=dict(route='V99'), runs=[run], generated=[], schema_version='test'))
+        receipt = save_run(self.engine, self.cipher, 'tester', key, 0, key, dict(body_group='BIG_YELLOW'), job)
+        self.version = receipt['version_id']
+        self.points = [s['point_id'] for s in self.view()['run']['stops']]
+
+    def view(self):
+        return version_view(self.engine, 'tester', self.version)
+
+    def revision(self):
+        return self.view()['version']['draft_revision']
+
+    def pin(self, index, position, key, action='CONFIRM'):
+        return decide_point(self.engine, 'tester', self.version, self.points[index], self.revision(), key, dict(
+            action=action, manual_position=dict(longitude=position[0], latitude=position[1]),
+            basis=dict(text='Synthetic regression position')))
+
+    def segments(self):
+        with self.engine.connect() as conn:
+            return conn.execute(select(version_segments).where(version_segments.c.version_id == self.version)
+                                .order_by(version_segments.c.step_from)).all()
+
+    def open(self, kind=None):
+        with self.engine.connect() as conn:
+            rows = conn.execute(select(conflicts).where(conflicts.c.version_id == self.version,
+                                                        conflicts.c.state == 'OPEN')).all()
+        return [c for c in rows if kind is None or c.kind == kind]
+
+
+class ArrivalHeadingTest(RegressionCase, unittest.TestCase):
+    def test_turning_back_on_the_same_road_after_a_stop_is_not_passed(self):
+        # Stop 2 is reached heading NE; the route book then goes back SW on the same road.
+        self.save(['FIRST', 'SECOND', 'THIRD'], [
+            stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, ''),
+            move(4, 'Continue', 'EXAMPLE RD', 'SW', 100), stop(3, 5, '')])
+        for i, p in enumerate((A, B, A)):
+            self.pin(i, p, f'p{i}')
+        self.drain()
+        first, second = self.segments()
+        self.assertEqual(first.check_state, 'PASSED')
+        self.assertEqual(second.check_state, 'CONFLICT')
+        self.assertEqual([c.kind for c in self.open() if c.object_id == second.id], ['DISCONNECTED'])
+
+
+class SchoolAccessTest(RegressionCase, unittest.TestCase):
+    def test_school_access_road_known_to_the_preview_is_known_to_the_recheck(self):
+        self.save(['FIRST', 'DEMO SCHOOL ACC'], [
+            stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100),
+            move(3, 'Turn Left', 'DEMO SCHOOL ACC', 'NW', 50), stop(2, 4, '')])
+        self.pin(0, A, 'a')
+        self.pin(1, SCHOOL, 'b')
+        self.drain()
+        [segment] = self.segments()
+        self.assertEqual(self.open('MISSING_ROAD'), [])
+        self.assertEqual(segment.check_state, 'PASSED', [json.loads(c.detail_json) for c in self.open()])
+        self.assertEqual(json.loads(segment.edges_json)['road_sequence'][0], 'EXAMPLE ROAD')
+
+
+class RecordedDateTest(RegressionCase, unittest.TestCase):
+    def ready(self):
+        self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')])
+        self.pin(0, A, 'a')
+        self.pin(1, B, 'b')
+        self.drain()
+        for c in self.open():
+            accept_conflict(self.engine, 'tester', self.version, c.id, self.revision(), 'x' + c.id,
+                            dict(text='Reviewed in synthetic test'))
+
+    def add_date(self, state, value):
+        with write_tx(self.engine) as conn:
+            conn.execute(version_dates.insert().values(id=new_id(), version_id=self.version,
+                                                       kind='EFFECTIVE_CHANGE', raw_text=value,
+                                                       normalized=value, state=state))
+
+    def test_confirmed_future_date_in_the_version_is_not_bypassed_by_an_empty_request(self):
+        self.ready()
+        self.add_date('CONFIRMED', '2099-09-01')
+        from backend.store import StoreError
+        with self.assertRaises(StoreError) as refused:
+            approve(self.engine, 'tester', self.version, self.revision(), 'k1',
+                    dict(effective_from='2026-01-01'))
+        self.assertEqual(refused.exception.code, 'effective_date_mismatch')
+        receipt = approve(self.engine, 'tester', self.version, self.revision(), 'k2', {})
+        self.assertEqual((receipt['lifecycle_state'], receipt['effective_from']), ('PENDING_EFFECTIVE', '2099-09-01'))
+
+    def test_unconfirmed_effective_date_blocks_approval(self):
+        self.ready()
+        self.add_date('PARSED', '2099-09-01')
+        from backend.store import StoreError
+        with self.assertRaises(StoreError) as refused:
+            approve(self.engine, 'tester', self.version, self.revision(), 'k', {})
+        items = {i['code']: i['ok'] for i in refused.exception.extra['items']}
+        self.assertFalse(items['effective_date_confirmed'])
+
+
+class PendingDependantsTest(RegressionCase, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')])
+        with write_tx(self.engine) as conn:  # stop 2's candidate was inferred from stop 1
+            conn.execute(point_candidates.insert().values(
+                id=new_id(), version_id=self.version, point_id=self.points[1], lon=B[0], lat=B[1],
+                source_type='ROUTE_BOOK_DISTANCE', evidence_json=json.dumps(dict(anchor_stop=1)),
+                input_revision=1, created_at=utcnow()))
+        self.pin(1, C, 'b')  # confirmed 200 m out, away from where stop 1 implies
+        self.drain()
+
+    def vehicle(self, key):
+        update_vehicle(self.engine, 'tester', self.version, self.revision(), key, 'MINIBUS', None, 'test')
+
+    def test_anchor_move_then_vehicle_change_keeps_dependant_work(self):
+        self.pin(0, A, 'a')
+        self.vehicle('v')  # replaces the queued job before the worker runs
+        self.drain()
+        self.assertEqual([c.object_id for c in self.open('BASELINE_CHANGED')], [self.points[1]])
+
+    def test_change_while_the_job_runs_keeps_dependant_work(self):
+        self.pin(0, A, 'a')
+
+        def factory():
+            self.vehicle('v2')
+            return self.roads()
+
+        run_once(self.engine, factory)
+        self.drain()
+        self.assertEqual([c.object_id for c in self.open('BASELINE_CHANGED')], [self.points[1]])
+        with self.engine.connect() as conn:
+            row = conn.execute(select(version_points).where(version_points.c.id == self.points[1])).one()
+        self.assertEqual([row.selected_lon, row.selected_lat], C)  # never moved
+
+
+if __name__ == '__main__':
+    unittest.main()

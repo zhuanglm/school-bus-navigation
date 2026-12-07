@@ -650,11 +650,8 @@ def update_vehicle(engine, actor_login, version_id, expected_revision, idem_key,
             # Vehicle changes invalidate route checks; the recheck worker (PR 3) runs them.
             conn.execute(version_segments.update().where(version_segments.c.version_id == v.id)
                          .values(check_state='STALE'))
-            job = new_id()
-            conn.execute(processing_jobs.insert().values(
-                id=job, kind='ROUTE_RECHECK', state='QUEUED', owner_id=actor, version_id=v.id,
-                input_revision=revision, payload_json=json.dumps(dict(reason='vehicle_changed', scope='all_segments')),
-                created_at=now))
+            from .review import queue_recheck  # local: review depends on this module
+            job = queue_recheck(conn, actor, v.id, revision, 'vehicle_changed')
         _audit(conn, actor, 'VEHICLE_CONFIRMED', 'trip_version', v.id, v.id, idem_key,
                body_group=body_group, wheelchair=wheelchair)
         receipt = dict(version_id=v.id, draft_revision=revision, saved_at=now, body_group=body_group,
