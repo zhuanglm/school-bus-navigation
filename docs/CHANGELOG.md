@@ -1,3 +1,11 @@
+## 2026-12-07 — 最新审核规则与 UI 修正交接（仅文档，待实施）
+
+- 正常站点、正常路段自动通过，不要求全部点具备人工确认或逐段填写备注。
+- 站点位置偏差与逐道路长度差统一采用 ≤30 米正常范围；>30 米才待核对，真实身份／道路／方向／转弯／学校入口冲突独立处理。
+- 原文打印精度不再独立触发人工待办；全部差值保留。差异须明确显示类型、站段／道路、双方结果、差值与动作含义。
+- 新增 `REVIEW-UX-CORRECTIONS.md` 开发清单和验收边界，同步 PRD、架构及旧交接入口；自动正常与人工确认分开记录，后端批准闸门须同步修改。
+- 以下早前的“按打印精度阻止／全部点手工确认”记录属于变更历史，冲突时以这次决定为准。此次没有代码、数据库或部署变更。
+
 ## 2026-12-07 — Make stop confirmation discoverable
 
 - Upload preview identifies saving the Run as the first step and opening the saved route as the next step; stop popups link to that entry.
