@@ -34,8 +34,8 @@ GATE = offset(B, 25, 315)
 SCHOOL = offset(B, 50, 315)
 
 
-def move(seq, action, road, direction, metres):
-    return dict(kind='move', step_seq=seq, action=action, road=road, dir=direction, dist=f'{metres} m',
+def move(seq, action, road, direction, metres, raw=None):
+    return dict(kind='move', step_seq=seq, action=action, road=road, dir=direction, dist=raw or f'{metres} m',
                 dist_m=metres, time='7:00 AM')
 
 
@@ -149,7 +149,9 @@ class PerRoadDistanceTest(RegressionCase, unittest.TestCase):
         [segment] = self.segments()
         self.assertEqual(segment.check_state, 'CONFLICT')
         [issue] = [json.loads(c.detail_json) for c in self.open('DISTANCE_MISMATCH')]
-        self.assertNotIn('route_book_m', issue)  # the segment total alone agrees
+        [road] = issue['roads']
+        self.assertEqual((road['road'], road['distance_raw'], road['tolerance_m']), ('EXAMPLE RD', ['135 m'], .5))
+        self.assertTrue(issue['tolerance']['provisional'])
         self.assertEqual([(r['road'], r['expected_m'], round(r['matched_m'])) for r in issue['roads']],
                          [('EXAMPLE RD', 135, 100)])
         per_road = json.loads(segment.edges_json)['per_road']
@@ -172,6 +174,35 @@ class PerRoadDistanceTest(RegressionCase, unittest.TestCase):
                             dict(text='Checked on site: route-book distance includes the loop'))
         receipt = approve(self.engine, 'tester', self.version, self.revision(), 'k2', {})
         self.assertIn(receipt['lifecycle_state'], ('ACTIVE', 'PENDING_EFFECTIVE'))
+
+
+class SourcePrecisionTest(RegressionCase, unittest.TestCase):
+    """Tolerance is the precision the route book prints, not a fixed margin and not the 30 m position rule."""
+
+    def test_tolerance_follows_printed_precision(self):
+        from backend.recheck import source_tolerance_m
+        self.assertEqual([source_tolerance_m(r) for r in ('0.1 km', '0.10 km', '1.25 km', '100 m', '120 m', '123 m')],
+                         [50, 5, 5, 50, 5, .5])
+
+    def run_with(self, raw):
+        self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100, raw),
+                                        stop(2, 3, '')])
+        self.pin(0, A, 'a')
+        self.pin(1, offset(A, 140, 45), 'b')  # 140 m along the road
+        self.drain()
+        return self.segments()[0]
+
+    def test_difference_inside_rounding_does_not_block(self):
+        self.assertEqual(self.run_with('0.1 km').check_state, 'PASSED')  # 40 m off, printed to ±50 m
+        self.assertEqual(self.open('DISTANCE_MISMATCH'), [])
+
+    def test_difference_beyond_printed_precision_is_reported_per_road(self):
+        self.assertEqual(self.run_with('0.10 km').check_state, 'CONFLICT')  # same 40 m, printed to ±5 m
+        [issue] = [json.loads(c.detail_json) for c in self.open('DISTANCE_MISMATCH')]
+        [road] = issue['roads']
+        self.assertEqual((road['road'], road['distance_raw'], road['expected_m'], road['tolerance_m']),
+                         ('EXAMPLE RD', ['0.10 km'], 100, 5))
+        self.assertAlmostEqual(road['matched_m'], 140, delta=1)
 
 
 class StructuredImportTest(RegressionCase, unittest.TestCase):

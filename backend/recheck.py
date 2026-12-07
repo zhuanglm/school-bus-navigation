@@ -29,13 +29,18 @@ from .db import new_id, utcnow, write_tx
 from .db.schema import (conflicts, trips, point_candidates, processing_jobs, trip_versions, vehicle_routing_profiles,
                         version_moves, version_points, version_segments, version_steps, version_stops)
 from .review import queue_recheck
+from .map_builder import distance_rounding_m
 from .store import canonical_hash
 from prototype.road_geometry import meters
 
-ALGORITHM = 'recheck-2'  # 2: per-road route-book distances
+ALGORITHM = 'recheck-3'  # 2: per-road route-book distances; 3: tolerance from route-book precision
 STALE_RUNNING = timedelta(minutes=10)
 ATTACH_M = 50          # a stop further than this from its route-book road is not on that road
-DISTANCE_TOLERANCE = (50, .10)  # metres, share of the route-book distance (rounding in the PDF)
+# Distance tolerance comes only from how precisely the route book prints each
+# distance. PROVISIONAL: Voyago's rounding rule is not yet verified on real
+# samples. It is never the 30 m position tolerance, and it never relaxes road
+# order, turn, direction or U-turn checks.
+TOLERANCE_RULE = dict(rule='route_book_precision', provisional=True)
 log = logging.getLogger(__name__)
 
 
@@ -128,6 +133,40 @@ def _pin(roads, pinned):
     return original
 
 
+def source_tolerance_m(raw):
+    """How far a printed route-book distance may be from the true length by rounding alone.
+
+    Decimals use the validated half-of-last-digit rule (0.1 km -> 50 m,
+    0.10 km -> 5 m). Whole metres are not taken as exact to 1 m: until Voyago's
+    rule is checked, trailing zeros count as rounding (100 m -> 50 m,
+    120 m -> 5 m, 123 m -> 0.5 m). Provisional.
+    """
+    match = re.match(r'(\d+)\s*m$', (raw or '').strip())
+    if match:
+        digits = match[1]
+        return .5 * 10 ** (len(digits) - len(digits.rstrip('0'))) if digits.strip('0') else .5
+    return distance_rounding_m(raw)
+
+
+def distance_findings(moves, per_road, map_m):
+    """Roads (or, when a road repeats, the whole segment) whose map length is outside the source precision."""
+    by_step = {m['step_seq']: m for m in moves}
+    rows = []
+    if per_road:
+        for road in per_road:
+            group = [by_step[s] for s in road['step_seqs'] if s in by_step]
+            rows.append(dict(road=road['road'], distance_raw=[m['dist'] for m in group], expected_m=road['expected_m'],
+                             matched_m=road['matched_m'], deviation_m=road['deviation_m'], step_seqs=road['step_seqs'],
+                             tolerance_m=round(sum(source_tolerance_m(m['dist']) for m in group), 1)))
+    else:
+        expected = sum(m['dist_m'] for m in moves)
+        rows.append(dict(road=None, distance_raw=[m['dist'] for m in moves], expected_m=round(expected, 1),
+                         matched_m=map_m, deviation_m=round(map_m - expected, 1),
+                         step_seqs=[m['step_seq'] for m in moves],
+                         tolerance_m=round(sum(source_tolerance_m(m['dist']) for m in moves), 1)))
+    return [r for r in rows if abs(r['deviation_m']) > r['tolerance_m']]
+
+
 def check_run(roads, data, inputs):
     """Run the validated builder on the saved Run with the chosen positions, then read off each segment."""
     run = copy.deepcopy(data['run'])
@@ -166,19 +205,14 @@ def check_run(roads, data, inputs):
         res = dict(geometry=seg['coordinates'], road_sequence=seg.get('road_sequence'),
                    distance_m=seg.get('distance_m'))
         book = [m['dist_m'] for m in inp['moves']]
-        mismatch = {}
-        if book and all(d is not None for d in book):
-            expected = sum(book)
-            limit = max(DISTANCE_TOLERANCE[0], expected * DISTANCE_TOLERANCE[1])
-            res['route_book_m'] = round(expected, 1)
-            if abs(seg['distance_m'] - expected) > limit:
-                mismatch.update(route_book_m=round(expected, 1), map_m=seg['distance_m'], limit_m=round(limit, 1))
-        # The preview's per-road check: a segment total can agree while single roads do not.
         res['per_road'] = seg.get('per_road')
-        if seg.get('distance_warnings'):
-            mismatch['roads'] = seg['distance_warnings']
-        if mismatch:  # one difference per segment, accepted once with one basis
-            found.append(dict(kind='DISTANCE_MISMATCH', **mismatch))
+        if book and all(d is not None for d in book):
+            res['route_book_m'] = round(sum(book), 1)
+            # Every road of every segment, against the precision the route book prints it with.
+            beyond = distance_findings(inp['moves'], seg.get('per_road'), seg['distance_m'])
+            if beyond:  # one difference per segment, fixed or accepted once with one basis
+                found.append(dict(kind='DISTANCE_MISMATCH', roads=beyond, route_book_m=res['route_book_m'],
+                                  map_m=seg['distance_m'], tolerance=TOLERANCE_RULE))
         results[sid] = dict(res, state='CONFLICT' if found else 'PASSED', conflicts=found)
     return results, run
 
