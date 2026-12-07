@@ -314,22 +314,13 @@ class RoadMap:
                 expected=sum(m['dist_m'] for m in public)
                 # Same candidate-screening tolerance as adjacent-leg matching;
                 # this is separate from the 30 m position-comparison tolerance.
-                rounding=0
-                for move in public:
-                    raw=re.match(r'([\d.]+)\s*(km|m)',move.get('dist',''))
-                    if raw:rounding+=.5*10**(-len(raw[1].split('.')[1]) if '.' in raw[1] else 0)*(1000 if raw[2]=='km' else 1)
+                rounding=sum(distance_rounding_m(move.get('dist','')) for move in public)
                 tolerance=max(20,expected*.02+rounding);candidates=[]
                 for entry in self.roads[allowed[-1]]&self.roads[campus]:
                     try:line,length,edges=self.path(anchor['node'],entry,allowed,moves=public,include_edges=True)
                     except ValueError:continue
                     if not line or abs(length-expected)>tolerance:continue
-                    actual=collections.defaultdict(float)
-                    for a,b,dist,name,coords in edges:actual[name]+=dist
-                    evidence=[];warnings=[]
-                    for group in groups:
-                        group_expected=sum(m['dist_m'] for m in group['moves']);delta=actual[group['road']]-group_expected
-                        evidence.append(dict(road=group['moves'][0]['road'],expected_m=round(group_expected,2),matched_m=round(actual[group['road']],2),deviation_m=round(delta,2),direction=group['moves'][0].get('dir'),step_seqs=[m.get('step_seq') for m in group['moves']]))
-                        if abs(delta)>max(15,group_expected*.08):warnings.append(evidence[-1])
+                    evidence,warnings=self.per_road_distances(groups,edges)
                     last=moves[-1]
                     try:ends=walk_distance(self.edges,self.nodes,entry,campus,last['dist_m'],last.get('dir'),source_ids=self.edge_sources)
                     except ValueError:continue
@@ -353,6 +344,33 @@ class RoadMap:
                                  distance_review_required=bool(approach['distance_warnings']),
                                  algorithm_version='school-whole-approach-candidate-1',
                                  basis='Route-book road sequence, explicit turns and DIR; campus distance walked on non-parking service geometry. Per-road distance differences remain unresolved review evidence.')
+
+    @staticmethod
+    def per_road_distances(groups,edges):
+        """Route-book distance per road occurrence against the matched path, with the junction tolerance max(15 m, 8%).
+
+        Path edges come in route order, so consecutive edges of one road are one
+        occurrence. When those runs line up with the groups, each occurrence is
+        measured on its own (a road driven twice is two measurements). Otherwise
+        roads are summed by name, which is only meaningful when no road repeats;
+        a repeated road that cannot be split returns (None, None).
+        """
+        runs=[]
+        for a,b,dist,name,coords in edges:
+            if runs and runs[-1][0]==name:runs[-1][1]+=dist
+            else:runs.append([name,dist])
+        if [r[0] for r in runs]==[g['road'] for g in groups]:measured=[r[1] for r in runs]
+        elif len({g['road'] for g in groups})==len(groups):
+            actual=collections.defaultdict(float)
+            for a,b,dist,name,coords in edges:actual[name]+=dist
+            measured=[actual[g['road']] for g in groups]
+        else:return None,None
+        evidence=[];warnings=[]
+        for group,matched in zip(groups,measured):
+            group_expected=sum(m['dist_m'] for m in group['moves']);delta=matched-group_expected
+            evidence.append(dict(road=group['moves'][0]['road'],expected_m=round(group_expected,2),matched_m=round(matched,2),deviation_m=round(delta,2),direction=group['moves'][0].get('dir'),step_seqs=[m.get('step_seq') for m in group['moves']]))
+            if abs(delta)>max(15,group_expected*.08):warnings.append(evidence[-1])
+        return evidence,warnings
 
     def school_approach_prefix(self,start,moves,incoming=None):
         """Keep supported public roads without inventing a campus stop or turn."""
@@ -655,9 +673,18 @@ class RoadMap:
             if 'node' not in a or 'node' not in b:
                 segment['reason']='entrance_or_curb_needs_review';continue
             try:
-                line,distance=self.path(a['node'],b['node'],allowed,moves=moves,incoming=incoming)
+                line,distance,edges=self.path(a['node'],b['node'],allowed,moves=moves,incoming=incoming,include_edges=True)
                 if len(line)<2:raise ValueError('empty_path')
                 segment.update(status='road_order_candidate',coordinates=line,road_sequence=allowed,distance_m=round(distance,1),turns_verified=False)
+                # Same per-road evidence as the whole-approach school check (the recheck judges it), per occurrence in route order.
+                if all(m.get('dist_m') is not None for m in moves):
+                    groups=[]
+                    for move in moves:
+                        road=self.road(move.get('road',''))
+                        if not groups or groups[-1]['road']!=road:groups.append(dict(road=road,moves=[]))
+                        groups[-1]['moves'].append(move)
+                    segment['per_road'],_=self.per_road_distances(groups,edges)
+                    if segment['per_road'] is None:segment['per_road_unsplit']=True
             except ValueError as error:segment['reason']=str(error)
         for stop in run['stops']:
             comparison=stop['map'].get('location_comparison')
@@ -672,6 +699,13 @@ class RoadMap:
             context=[line for line in self.context if max(p[0] for p in line)>=xmin and min(p[0] for p in line)<=xmax and max(p[1] for p in line)>=ymin and min(p[1] for p in line)<=ymax]
         else:context=[]
         run['map']=dict(status='candidate_not_approved',map_snapshots=self.snapshot_sources,comparison_thresholds=dict(match_m=30,high_m=100),segments=segments,context=context,located_stops=len(visible),total_stops=len(run['stops']),limitations=['Not all turn, bus-access or vehicle restrictions verified.','Unresolved segments are not connected by straight lines.'])
+
+
+def distance_rounding_m(raw):
+    """Half of the last printed digit of a route-book distance (0.1 km -> 50 m, 0.10 km -> 5 m, 120 m -> 0.5 m)."""
+    match=re.match(r'([\d.]+)\s*(km|m)',raw or '')
+    if not match:return 0
+    return .5*10**(-len(match[1].split('.')[1]) if '.' in match[1] else 0)*(1000 if match[2]=='km' else 1)
 
 
 def add_maps(parsed):

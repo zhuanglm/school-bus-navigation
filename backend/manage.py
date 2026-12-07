@@ -1,0 +1,200 @@
+"""Operator commands: python -m backend.manage <command>.
+
+  check            runtime report: SQLite version, journal mode, schema revision, keys
+  migrate          backup set first (when a database exists), then alembic upgrade head
+  seed             platform organisations, the configured user, vehicle profiles
+  genkey N DIR     create field-key-vN (32 random bytes) in DIR, mode 0600
+  rotate-keys N    re-encrypt every student blob to key version N
+  backup           create an encrypted backup set and prune past retention
+  verify-backup SET IDENTITY   decrypt a set in a temp dir and verify it
+  recheck-worker   run queued route rechecks until stopped (MAP_DATA_DIR = local road snapshot)
+  recheck-once     run queued route rechecks once and exit
+  import-runs FILE [RUN ...]   save Runs from a structured parse-result JSON (no PDF) as drafts
+
+Configuration (environment, never committed):
+  SCHOOL_NAV_DATABASE_URL   sqlite:////var/lib/school-nav/db/nav.sqlite3
+  SCHOOL_NAV_STATE_DIR      /var/lib/school-nav (work and status files)
+  BACKUP_TARGET             dir:/path   (OCI bucket not configured yet)
+  BACKUP_RECIPIENTS         age recipients file (public keys only)
+  BACKUP_RETENTION_DAYS     1..14, default 7
+"""
+import json
+import os
+from pathlib import Path
+import sys
+
+from alembic import command
+from alembic.config import Config
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
+
+from .crypto import FieldCipher, generate_key_file
+from .db import check_runtime, make_engine, utcnow
+from .ops import backup
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def database_url():
+    url = os.environ.get('SCHOOL_NAV_DATABASE_URL')
+    if not url:
+        raise SystemExit('SCHOOL_NAV_DATABASE_URL is not set')
+    return url
+
+
+def db_path(url):
+    if not url.startswith('sqlite:///'):
+        raise SystemExit('only sqlite URLs are supported')
+    return url[len('sqlite:///'):]
+
+
+def alembic_config(url):
+    cfg = Config(str(ROOT / 'alembic.ini'))
+    cfg.attributes['url'] = url
+    return cfg
+
+
+def schema_state(engine, url):
+    head = ScriptDirectory.from_config(alembic_config(url)).get_current_head()
+    with engine.connect() as conn:
+        current = MigrationContext.configure(conn).get_current_revision()
+    return dict(current=current, head=head, at_head=current == head)
+
+
+def state_dir():
+    return Path(os.environ.get('SCHOOL_NAV_STATE_DIR', '/var/lib/school-nav'))
+
+
+def run_backup():
+    url = database_url()
+    days = backup.retention_days(os.environ.get('BACKUP_RETENTION_DAYS'))
+    status = state_dir() / 'backup-status.json'
+    kind, _, location = os.environ.get('BACKUP_TARGET', '').partition(':')
+    try:
+        target = backup.make_target(kind, location)
+        set_id, manifest = backup.create_backup(db_path(url), state_dir(), target,
+                                                os.environ['BACKUP_RECIPIENTS'], days)
+        backup.write_status(status, last_success_at=utcnow(), last_set=set_id, target_kind=kind,
+                            offsite=False, last_error=None)
+    except Exception as exc:
+        backup.write_status(status, last_failure_at=utcnow(), last_error=type(exc).__name__ + ':' + str(exc)[:80])
+        raise
+    try:
+        deleted = backup.prune(target, days)
+        backup.write_status(status, last_prune_at=utcnow(), prune_ok=True, retention_days=days)
+    except Exception as exc:
+        backup.write_status(status, prune_ok=False, last_error='prune:' + str(exc)[:80])
+        raise
+    return dict(set_id=set_id, pruned=len(deleted), alembic_revision=manifest['alembic_revision'])
+
+
+def import_runs(engine, path, wanted, login=None, cipher=None):
+    """Save Runs from a structured parse result (the JSON the upload job returns), not from a PDF.
+
+    For verification and test data on a server: the file is read once and not
+    kept; only the chosen Runs enter the database, exactly as a Save from the
+    preview would store them. Map candidates are built from MAP_DATA_DIR when
+    the file has none, as the upload worker does.
+    """
+    import copy
+    import hashlib
+    from .map_builder import add_maps
+    from .store import save_run
+    raw = Path(path).read_bytes()
+    result = json.loads(raw)
+    if not all('map' in r for r in result['runs'] if not r.get('error')):
+        add_maps(result)
+    login = login or os.environ.get('UPLOAD_USER', 'raymond')
+    digest = hashlib.sha256(raw).hexdigest()
+    job = dict(owner=login, sha256=digest, size=len(raw), result=result)
+    labels = [r.get('run') for r in result['runs']]
+    chosen = [labels.index(w) for w in wanted] if wanted else range(len(labels))
+    cipher = cipher or FieldCipher.from_directory()
+    prefs = result.get('upload_preferences') or {}
+    out = []
+    for index in chosen:
+        receipt = save_run(engine, cipher, login, 'import-' + digest[:32], index, f'import-{digest[:32]}-{index}',
+                           dict(body_group=prefs.get('vehicle_body_group', 'UNKNOWN'),
+                                wheelchair_accessible=prefs.get('wheelchair_accessible')), copy.deepcopy(job))
+        out.append(dict(run=labels[index], version_id=receipt['version_id'], outcome=receipt['outcome']))
+    return out
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv:
+        print(__doc__)
+        return 2
+    cmd, args = argv[0], argv[1:]
+    if cmd == 'genkey':
+        print(generate_key_file(args[1], int(args[0])))
+        return 0
+    url = database_url()
+    engine = make_engine(url)
+    if cmd == 'check':
+        report = check_runtime(engine)
+        report.update(schema=schema_state(engine, url))
+        try:
+            report['key_versions'] = FieldCipher.from_directory().versions
+        except Exception as exc:
+            report['key_versions'] = None
+            report['key_error'] = str(exc)
+        print(json.dumps(report, indent=1))
+        return 0 if report['schema']['at_head'] and report['key_versions'] else 1
+    if cmd == 'migrate':
+        check_runtime(engine)
+        if Path(db_path(url)).exists() and schema_state(engine, url)['current'] is not None:
+            print(json.dumps(run_backup()))
+        command.upgrade(alembic_config(url), 'head')
+        return 0
+    if cmd == 'seed':
+        from .app import DEFAULT_ORG_CONTEXT
+        from .db.seed import seed
+        org = json.loads(os.environ['ORG_CONTEXT']) if os.environ.get('ORG_CONTEXT') else DEFAULT_ORG_CONTEXT
+        seed(engine, org, os.environ.get('UPLOAD_USER', 'raymond'))
+        return 0
+    if cmd == 'rotate-keys':
+        from .db.maintenance import rotate_keys
+        cipher = FieldCipher.from_directory(current=int(args[0]))
+        print(json.dumps(dict(rows=rotate_keys(engine, cipher, int(args[0])))))
+        return 0
+    if cmd == 'backup':
+        print(json.dumps(run_backup()))
+        return 0
+    if cmd == 'verify-backup':
+        kind, _, location = os.environ.get('BACKUP_TARGET', '').partition(':')
+        cipher = None
+        try:
+            cipher = FieldCipher.from_directory()
+        except Exception:
+            pass
+        print(json.dumps(backup.verify_restore(backup.make_target(kind, location), args[0], args[1],
+                                               state_dir(), cipher)))
+        return 0
+    if cmd == 'import-runs':
+        print(json.dumps(import_runs(engine, args[0], args[1:])))
+        return 0
+    if cmd in ('recheck-worker', 'recheck-once'):
+        from .map_builder import RoadMap
+        from .recheck import run_forever, run_once
+
+        def roads():
+            folder = os.environ.get('MAP_DATA_DIR')
+            if not folder or not Path(folder).is_dir():
+                raise FileNotFoundError('MAP_DATA_DIR not configured')
+            return RoadMap(folder)
+        check_runtime(engine)
+        if cmd == 'recheck-once':
+            count = 0
+            while run_once(engine, roads):
+                count += 1
+            print(json.dumps(dict(jobs=count)))
+            return 0
+        run_forever(engine, roads)
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

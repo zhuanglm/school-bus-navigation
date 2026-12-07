@@ -15,7 +15,10 @@ import time
 
 from flask import Flask, jsonify, request, send_file, session, redirect, render_template_string
 from datetime import timedelta
+from .approval import activate, approval_status, approve, create_revision
 from .demo_pdf import demo_pdf
+from .review import accept_conflict, checks, decide_point, request_recheck
+from .store import StoreError, library, save_run, stop_students, update_vehicle, version_view
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -42,6 +45,39 @@ def operator_check(pdf_operator, operator):
     return 'match' if raw in names else 'mismatch'
 
 
+def init_storage(app):
+    """Refuse to start on an unsafe runtime, an outdated schema or missing keys."""
+    from .crypto import FieldCipher
+    from .db import check_runtime, make_engine
+    from .manage import schema_state
+    engine = make_engine(app.config['DATABASE_URL'])
+    check_runtime(engine)
+    state = schema_state(engine, app.config['DATABASE_URL'])
+    if not state['at_head']:
+        raise RuntimeError('database_schema_not_at_head')
+    app.extensions['db'] = engine
+    app.extensions['cipher'] = app.config.get('FIELD_CIPHER') or FieldCipher.from_directory()
+
+
+BACKUP_STALE_SECONDS = 36 * 3600
+
+
+def storage_health(app):
+    if 'db' not in app.extensions:
+        return dict(enabled=False)
+    status_file = Path(app.config['STATE_DIR']) / 'backup-status.json'
+    try:
+        status = json.loads(status_file.read_text())
+    except (OSError, ValueError):
+        status = {}
+    last = status.get('last_success_at')
+    age = time.time() - time.mktime(time.strptime(last, '%Y-%m-%dT%H:%M:%SZ')) + time.timezone if last else None
+    # Only times and states: no paths, error text or data.
+    return dict(enabled=True, backup_last_success_at=last,
+                backup_stale=age is None or age > BACKUP_STALE_SECONDS,
+                backup_prune_ok=status.get('prune_ok'), backup_offsite=bool(status.get('offsite')))
+
+
 def create_app(config=None):
     app = Flask(__name__, static_folder=None)
     app.config.update(MAX_CONTENT_LENGTH=5*1024*1024+65536,
@@ -53,9 +89,13 @@ def create_app(config=None):
                       SESSION_COOKIE_NAME='school_nav_session', SESSION_COOKIE_SECURE=True,
                       SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
                       PERMANENT_SESSION_LIFETIME=timedelta(days=30),
-                      ORG_CONTEXT=json.loads(os.environ['ORG_CONTEXT']) if os.environ.get('ORG_CONTEXT') else DEFAULT_ORG_CONTEXT)
+                      ORG_CONTEXT=json.loads(os.environ['ORG_CONTEXT']) if os.environ.get('ORG_CONTEXT') else DEFAULT_ORG_CONTEXT,
+                      DATABASE_URL=os.environ.get('SCHOOL_NAV_DATABASE_URL'),
+                      STATE_DIR=os.environ.get('SCHOOL_NAV_STATE_DIR', '/var/lib/school-nav'))
     if config:
         app.config.update(config)
+    if app.config['DATABASE_URL']:
+        init_storage(app)
     sample = demo_pdf()
     demo_hash = hashlib.sha256(sample).digest()
     jobs, lock = {}, threading.Lock()
@@ -86,7 +126,7 @@ def create_app(config=None):
                 and hmac.compare_digest((auth.username or '').encode(), app.config['UPLOAD_USER'].encode())
                 and hmac.compare_digest((auth.password or '').encode(), app.config['UPLOAD_PASSWORD'].encode())):
             return None
-        if request.endpoint in {'index','asset'}:
+        if request.endpoint in {'index', 'asset', 'library_page', 'version_page'}:
             return redirect('/school-nav/upload/login')
         return jsonify(error='authentication_required'), 401
 
@@ -131,7 +171,8 @@ def create_app(config=None):
     @app.get('/api/health')
     def health():
         return jsonify(status='ok', mode='real_pdf' if app.config['REAL_UPLOADS'] else 'synthetic_only',
-                       real_uploads_enabled=app.config['REAL_UPLOADS'])
+                       real_uploads_enabled=app.config['REAL_UPLOADS'],
+                       storage=storage_health(app))
 
     @app.get('/api/context')
     def context():
@@ -222,7 +263,8 @@ def create_app(config=None):
             if len(jobs)>=app.config['MAX_JOBS']:
                 return jsonify(error='queue_full'), 429
             job_id, token = secrets.token_urlsafe(24), secrets.token_urlsafe(32)
-            jobs[job_id] = dict(created=now, token=token, status='queued')
+            jobs[job_id] = dict(created=now, token=token, status='queued', owner=current_login(),
+                                sha256=hashlib.sha256(content).hexdigest(), size=len(content))
         executor.submit(process, job_id, content, preferences, org)
         return jsonify(job_id=job_id, job_token=token, status='queued'), 202
 
@@ -237,13 +279,162 @@ def create_app(config=None):
                 return jsonify(error='expired'),410
             return jsonify(status=current['status'], result=current.get('result'))
 
+    # --- Persistence: per-Run save, accessible Run library, saved versions ---
+
+    def current_login():
+        # One configured account today; every write still records a real user row.
+        return app.config['UPLOAD_USER']
+
+    def storage():
+        if 'db' not in app.extensions:
+            raise StoreError('storage_disabled', 503)
+        return app.extensions['db'], app.extensions['cipher']
+
+    @app.errorhandler(StoreError)
+    def store_error(error):
+        return jsonify(error=error.code, **error.extra), error.status
+
+    @app.post('/api/jobs/<job_id>/runs/<int:run_index>/save')
+    def save_run_draft(job_id, run_index):
+        engine, cipher = storage()
+        body = request.get_json(silent=True) or {}
+        with lock:
+            current = jobs.get(job_id)
+            token = request.headers.get('X-Job-Token', '')
+            live = current if current is not None and hmac.compare_digest(token, current['token']) \
+                and time.monotonic() - current['created'] <= app.config['JOB_TTL'] else None
+            snapshot = dict(live) if live and live.get('status') == 'needs_review' else None
+        receipt = save_run(engine, cipher, current_login(), job_id, run_index,
+                           request.headers.get('Idempotency-Key', ''),
+                           dict(body_group=body.get('body_group'),
+                                wheelchair_accessible=body.get('wheelchair_accessible')), snapshot)
+        return jsonify(receipt)
+
+    @app.get('/api/library')
+    def run_library():
+        engine, _ = storage()
+        return jsonify(runs=library(engine, current_login()))
+
+    road_cache = {}
+
+    def road_context(coords):
+        """Local road lines around the version's own coordinates, for drawing and manual placement."""
+        folder = os.environ.get('MAP_DATA_DIR')
+        if not coords or not folder or not Path(folder).is_dir():
+            return []
+        from .map_builder import RoadMap
+        from .recheck import map_fingerprint
+        key = (folder, map_fingerprint(folder))
+        with lock:
+            if key not in road_cache:
+                road_cache.clear()
+                road_cache[key] = RoadMap(folder).context  # read-only lines; never mutated here
+            lines = road_cache[key]
+        xmin, xmax = min(p[0] for p in coords), max(p[0] for p in coords)
+        ymin, ymax = min(p[1] for p in coords), max(p[1] for p in coords)
+        pad_x, pad_y = max(.01, (xmax - xmin) * .5), max(.01, (ymax - ymin) * .5)
+        return [line for line in lines if max(p[0] for p in line) >= xmin - pad_x and min(p[0] for p in line)
+                <= xmax + pad_x and max(p[1] for p in line) >= ymin - pad_y and min(p[1] for p in line) <= ymax + pad_y]
+
+    @app.get('/api/versions/<version_id>')
+    def saved_version(version_id):
+        engine, _ = storage()
+        view = version_view(engine, current_login(), version_id)
+        coords = [c['coordinates'] for s in view['run']['stops'] for c in s['candidates']]
+        coords += [s['map']['coordinates'] for s in view['run']['stops'] if s['map'].get('coordinates')]
+        view['run']['map']['context'] = road_context(coords)
+        return jsonify(view)
+
+    @app.get('/api/versions/<version_id>/stops/<stop_id>/students')
+    def saved_stop_students(version_id, stop_id):
+        engine, cipher = storage()
+        response = jsonify(students=stop_students(engine, cipher, current_login(), version_id, stop_id))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    def if_match():
+        try:
+            return int(request.headers.get('If-Match', '').strip('"'))
+        except ValueError:
+            raise StoreError('if_match_required', 428)
+
+    @app.put('/api/versions/<version_id>/vehicle')
+    def saved_vehicle(version_id):
+        engine, _ = storage()
+        body = request.get_json(silent=True) or {}
+        return jsonify(update_vehicle(engine, current_login(), version_id, if_match(),
+                                      request.headers.get('Idempotency-Key', ''), body.get('body_group'),
+                                      body.get('wheelchair_accessible'), body.get('basis')))
+
+    # --- Point review (PR 3): decisions, accepted differences, rechecks ---
+
+    @app.patch('/api/versions/<version_id>/points/<point_id>')
+    def point_decision(version_id, point_id):
+        engine, _ = storage()
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify(error='invalid_body'), 422
+        return jsonify(decide_point(engine, current_login(), version_id, point_id, if_match(),
+                                    request.headers.get('Idempotency-Key', ''), body))
+
+    @app.post('/api/versions/<version_id>/conflicts/<conflict_id>/accept')
+    def conflict_accept(version_id, conflict_id):
+        engine, _ = storage()
+        body = request.get_json(silent=True) or {}
+        return jsonify(accept_conflict(engine, current_login(), version_id, conflict_id, if_match(),
+                                       request.headers.get('Idempotency-Key', ''), body.get('basis')))
+
+    @app.post('/api/versions/<version_id>/recheck')
+    def version_recheck(version_id):
+        engine, _ = storage()
+        return jsonify(request_recheck(engine, current_login(), version_id, if_match(),
+                                       request.headers.get('Idempotency-Key', '')))
+
+    @app.get('/api/versions/<version_id>/checks')
+    def version_checks(version_id):
+        engine, _ = storage()
+        return jsonify(checks(engine, current_login(), version_id))
+
+    # --- Whole-Run approval, activation and revision drafts (PR 4) ---
+
+    @app.get('/api/versions/<version_id>/approval')
+    def version_approval(version_id):
+        engine, _ = storage()
+        return jsonify(approval_status(engine, current_login(), version_id))
+
+    @app.post('/api/versions/<version_id>/approve')
+    def version_approve(version_id):
+        engine, _ = storage()
+        return jsonify(approve(engine, current_login(), version_id, if_match(),
+                               request.headers.get('Idempotency-Key', ''), request.get_json(silent=True) or {}))
+
+    @app.post('/api/versions/<version_id>/activate')
+    def version_activate(version_id):
+        engine, _ = storage()
+        return jsonify(activate(engine, current_login(), version_id, request.headers.get('Idempotency-Key', ''),
+                                request.get_json(silent=True) or {}))
+
+    @app.post('/api/versions/<version_id>/revisions')
+    def version_revision(version_id):
+        engine, cipher = storage()
+        return jsonify(create_revision(engine, cipher, current_login(), version_id,
+                                       request.headers.get('Idempotency-Key', '')))
+
     @app.get('/')
     def index():
         return send_file(ROOT/'backend/web/index.html')
 
+    @app.get('/library')
+    def library_page():
+        return send_file(ROOT/'backend/web/library.html')
+
+    @app.get('/version')
+    def version_page():
+        return send_file(ROOT/'backend/web/version.html')
+
     @app.get('/<name>')
     def asset(name):
-        if name not in {'app.js','map.js','login.js','style.css'}:
+        if name not in {'app.js','map.js','login.js','style.css','library.js','library.css','version.js','review.js'}:
             return jsonify(error='not_found'),404
         return send_file(ROOT/'backend/web'/name)
 

@@ -1,20 +1,33 @@
 [Unit]
-Description=School Navigation Synthetic Upload Preview
+Description=School Navigation upload, review and route persistence backend
 After=network.target
 
 [Service]
-User=ubuntu
-Group=ubuntu
-WorkingDirectory=/home/ubuntu/school-nav-upload
+# Dedicated no-login account; code is a read-only release owned by root,
+# data lives only in StateDirectory (/var/lib/school-nav). See deploy/PERSISTENCE.md.
+User=schoolnav
+Group=schoolnav
+WorkingDirectory=/opt/school-nav/current
+EnvironmentFile=/etc/school-nav/upload.env
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/home/ubuntu/school-nav-upload/.venv/bin/gunicorn --workers 1 --threads 4 --timeout 45 --bind 127.0.0.1:15051 backend.wsgi:app
+Environment=SCHOOL_NAV_DATABASE_URL=sqlite:////var/lib/school-nav/db/nav.sqlite3
+Environment=SCHOOL_NAV_STATE_DIR=/var/lib/school-nav
+Environment=MAP_DATA_DIR=/srv/school-nav/maps
+StateDirectory=school-nav school-nav/db
+StateDirectoryMode=0700
+# Field keys: every file in the root-only directory becomes a credential
+# visible to this service only, as $CREDENTIALS_DIRECTORY/school-nav-keys_field-key-vN.
+LoadCredential=school-nav-keys:/etc/credstore/school-nav
+ExecStartPre=/opt/school-nav/current/.venv/bin/python -m backend.manage check
+ExecStart=/opt/school-nav/current/.venv/bin/gunicorn --workers 1 --threads 4 --timeout 45 --bind 127.0.0.1:15051 backend.wsgi:app
 Restart=on-failure
 RestartSec=5
 UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ProtectHome=read-only
+ProtectHome=yes
+ReadOnlyPaths=/opt/school-nav /srv/school-nav
 MemoryMax=1G
 
 [Install]
