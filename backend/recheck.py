@@ -33,7 +33,7 @@ from .map_builder import distance_rounding_m
 from .store import canonical_hash
 from prototype.road_geometry import meters
 
-ALGORITHM = 'recheck-4'  # 2: per-road distances; 3: source-precision tolerance; 4: per occurrence, full precision
+ALGORITHM = 'recheck-5'  # 2: per-road; 3: source precision; 4: per occurrence; 5: graded rows, nothing passed by default
 STALE_RUNNING = timedelta(minutes=10)
 ATTACH_M = 50          # a stop further than this from its route-book road is not on that road
 # Route errors (missing road, wrong order, direction, turn, U-turn without basis)
@@ -41,8 +41,9 @@ ATTACH_M = 50          # a stop further than this from its route-book road is no
 # a length difference is recorded as "distance to be reviewed": route-book and
 # map distance with the difference, settled by a person with a recorded basis.
 # The system does not decide whether the book or the map is off and never moves
-# a stop. Only differences within the printed precision are left unraised; that
-# precision is PROVISIONAL until Voyago's rule is checked, and a map-distance
+# a stop. Differences within the printed precision are recorded as "within
+# tolerance" (not proven accurate) and do not block; that precision is
+# PROVISIONAL until Voyago's rule is checked, and a map-distance
 # allowance is to be set later from real samples. Never the 30 m position rule.
 TOLERANCE_RULE = dict(rule='route_book_precision', provisional=True, map_allowance=None, source_judged=False)
 log = logging.getLogger(__name__)
@@ -145,6 +146,8 @@ def source_tolerance_m(raw):
     rule is checked, trailing zeros count as rounding (100 m -> 50 m,
     120 m -> 5 m, 123 m -> 0.5 m). Provisional.
     """
+    if not re.match(r'[\d.]+\s*(km|m)$', (raw or '').strip()):
+        return None  # tolerance cannot be determined from this text
     match = re.match(r'(\d+)\s*m$', (raw or '').strip())
     if match:
         digits = match[1]
@@ -152,20 +155,26 @@ def source_tolerance_m(raw):
     return distance_rounding_m(raw)
 
 
-def distance_findings(moves, per_road):
-    """Road occurrences, in route order, whose map length is outside the source precision.
+def distance_rows(moves, per_road):
+    """Every road occurrence in route order, graded against the provisional printed-precision tolerance.
 
-    Tolerances keep full precision (904.36 m printed to the centimetre gives
-    0.005 m); how printing precision relates to measurement accuracy is still open.
+    WITHIN_TOLERANCE: inside the provisional tolerance; recorded, not proven accurate.
+    REVIEW: beyond it; a person settles it with a recorded basis.
+    UNDETERMINED: no tolerance can be read from the route-book text; treated like REVIEW.
+    Tolerances keep full precision (904.36 m gives 0.005 m).
     """
     by_step = {m['step_seq']: m for m in moves}
     rows = []
     for road in per_road:
         group = [by_step[s] for s in road['step_seqs'] if s in by_step]
+        parts = [source_tolerance_m(m['dist']) for m in group]
+        tolerance = None if not group or any(p is None for p in parts) else sum(parts)
+        status = ('UNDETERMINED' if tolerance is None else
+                  'WITHIN_TOLERANCE' if abs(road['deviation_m']) <= tolerance else 'REVIEW')
         rows.append(dict(road=road['road'], distance_raw=[m['dist'] for m in group], expected_m=road['expected_m'],
                          matched_m=road['matched_m'], deviation_m=road['deviation_m'], step_seqs=road['step_seqs'],
-                         tolerance_m=sum(source_tolerance_m(m['dist']) for m in group)))
-    return [r for r in rows if abs(r['deviation_m']) > r['tolerance_m']]
+                         tolerance_m=tolerance, tolerance_provisional=True, status=status))
+    return rows
 
 
 def check_run(roads, data, inputs):
@@ -206,16 +215,20 @@ def check_run(roads, data, inputs):
         res = dict(geometry=seg['coordinates'], road_sequence=seg.get('road_sequence'),
                    distance_m=seg.get('distance_m'))
         book = [m['dist_m'] for m in inp['moves']]
-        res['per_road'] = seg.get('per_road')
-        if book and all(d is not None for d in book):
-            res['route_book_m'] = round(sum(book), 1)
-            # Every road of every segment, against the precision the route book prints it with.
-            if seg.get('per_road') is None:  # a repeated road the path cannot split: never passed on the total
-                found.append(dict(kind='DISTANCE_MISMATCH', incomplete=True, reason='per_road_not_split',
-                                  route_book_m=res['route_book_m'], map_m=seg['distance_m'], tolerance=TOLERANCE_RULE))
-            beyond = distance_findings(inp['moves'], seg.get('per_road') or [])
-            if beyond:  # one difference per segment, fixed or accepted once with one basis
-                found.append(dict(kind='DISTANCE_MISMATCH', roads=beyond, route_book_m=res['route_book_m'],
+        complete = bool(book) and all(d is not None for d in book)
+        res['route_book_m'] = round(sum(book), 1) if complete else None
+        # Every road occurrence of every segment is recorded; nothing is passed by default.
+        if not complete or seg.get('per_road') is None:
+            res['distance_state'] = 'REVIEW'
+            found.append(dict(kind='DISTANCE_MISMATCH', incomplete=True,
+                              reason='route_book_distance_missing' if not complete else 'per_road_not_split',
+                              route_book_m=res['route_book_m'], map_m=seg['distance_m'], tolerance=TOLERANCE_RULE))
+        else:
+            res['per_road'] = distance_rows(inp['moves'], seg['per_road'])
+            pending = [r for r in res['per_road'] if r['status'] != 'WITHIN_TOLERANCE']
+            res['distance_state'] = 'REVIEW' if pending else 'WITHIN_TOLERANCE'
+            if pending:  # one item per segment, settled once with one basis
+                found.append(dict(kind='DISTANCE_MISMATCH', roads=pending, route_book_m=res['route_book_m'],
                                   map_m=seg['distance_m'], tolerance=TOLERANCE_RULE))
         results[sid] = dict(res, state='CONFLICT' if found else 'PASSED', conflicts=found)
     return results, run
@@ -353,7 +366,7 @@ def run_once(engine, roads_factory, network=None):
                     created_at=now))
             edges = dict(status='checked' if res['state'] in ('PASSED', 'CONFLICT') else 'not_checked',
                          road_sequence=res.get('road_sequence'), distance_m=res.get('distance_m'),
-                         route_book_m=res.get('route_book_m'), per_road=res.get('per_road'), turns_verified=False, error=res.get('error'))
+                         route_book_m=res.get('route_book_m'), per_road=res.get('per_road'), distance_state=res.get('distance_state'), turns_verified=False, error=res.get('error'))
             values = dict(check_state=res['state'], input_revision=job.input_revision,
                           input_hash=inputs[sid]['hash'], network_version=inputs[sid]['network'],
                           profile_version=f"{v.body_group_confirmed}:{inputs[sid]['u_turn']}",

@@ -256,8 +256,31 @@ class SourcePrecisionTest(RegressionCase, unittest.TestCase):
         self.assertAlmostEqual(issue['roads'][0]['tolerance_m'], .005)
 
     def test_difference_inside_rounding_does_not_block(self):
-        self.assertEqual(self.run_with('0.1 km').check_state, 'PASSED')  # 40 m off, printed to ±50 m
+        segment = self.run_with('0.1 km')  # 40 m off, printed to ±50 m
+        self.assertEqual(segment.check_state, 'PASSED')
         self.assertEqual(self.open('DISTANCE_MISMATCH'), [])
+        # Still recorded with both distances and the provisional tolerance, graded "within tolerance".
+        [shown] = self.view()['run']['map']['segments']
+        self.assertEqual(shown['distance_state'], 'WITHIN_TOLERANCE')
+        [row] = shown['per_road']
+        self.assertEqual((row['expected_m'], row['tolerance_m'], row['tolerance_provisional'], row['status']),
+                         (100, 50, True, 'WITHIN_TOLERANCE'))
+        self.assertAlmostEqual(row['deviation_m'], 40, delta=1)
+
+    def test_undeterminable_tolerance_is_never_passed(self):
+        self.assertEqual(self.run_with('about 100 m').check_state, 'CONFLICT')
+        [issue] = [json.loads(c.detail_json) for c in self.open('DISTANCE_MISMATCH')]
+        self.assertEqual([(r['status'], r['tolerance_m']) for r in issue['roads']], [('UNDETERMINED', None)])
+
+    def test_missing_route_book_distance_is_never_passed(self):
+        self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), dict(move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), dist_m=None),
+                                        stop(2, 3, '')])
+        self.pin(0, A, 'a')
+        self.pin(1, B, 'b')
+        self.drain()
+        self.assertEqual(self.segments()[0].check_state, 'CONFLICT')
+        [issue] = [json.loads(c.detail_json) for c in self.open('DISTANCE_MISMATCH')]
+        self.assertEqual((issue['incomplete'], issue['reason']), (True, 'route_book_distance_missing'))
 
     def test_difference_beyond_printed_precision_is_reported_per_road(self):
         self.assertEqual(self.run_with('0.10 km').check_state, 'CONFLICT')  # same 40 m, printed to ±5 m
