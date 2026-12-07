@@ -21,10 +21,36 @@ function render(){
  const v=view.version;document.title=v.run;$('#title').textContent=`${v.run} · ${W.state[v.lifecycle_state]||v.lifecycle_state}`;
  $('#subtitle').textContent=`${view.header.route||v.main_route} · ${W.summary(v.version_no,v.points_confirmed,v.points_total)}`;
  $('#vehicle').hidden=!v.editable;$('#vehicle-body').value=v.body_group||'UNKNOWN';$('#wheelchair').value=v.wheelchair==null?'unknown':String(v.wheelchair);
- const open=view.issues.filter(i=>i.state==='OPEN'),stops=new Map(view.run.stops.map(s=>[s.point_id,s]));$('#issues').hidden=!open.length;
+ const open=view.issues.filter(i=>i.state==='OPEN'),stops=new Map(view.run.stops.map(s=>[s.point_id,s]));$('#issues').hidden=!open.length||v.editable;
  const box=$('#issues');box.replaceChildren(node('h2',`${W.issues} (${open.length})`));const list=node('ul');
  for(const i of open){const s=stops.get(i.object_id),li=node('li',`${s?`${W.stop} ${s.seq} ${s.name} · `:''}${W.issue[i.kind]||i.kind}${i.blocking?` · ${W.blocking}`:''}`);list.append(li);}box.append(list);
- $('#map').replaceChildren(window.routeMap(Object.assign(view.run,{loadStudents}),lang));
+ const run=Object.assign(view.run,{loadStudents});
+ if(v.editable){
+  // Every candidate position is part of the map extent, so unlocated points can still be placed by hand.
+  run.onStopSelect=stop=>{if(window.pointReview.state.selected!==stop.point_id){Object.assign(window.pointReview.state,{selected:stop.point_id,message:''});refreshReview();}};
+  run.review=Object.assign(window.pointReview.marks(view,reviewCtx()),{locations:view.run.stops.flatMap(s=>s.candidates.map(c=>c.coordinates))});
+ }
+ mapSection=window.routeMap(run,lang);$('#map').replaceChildren(mapSection);
+ $('#review').hidden=!v.editable;if(v.editable)refreshReview();
+}
+let mapSection=null,watching=false;
+function reviewCtx(){return {lang,versionId:id,canPlace:!!mapSection?.canPlace,select(pid){Object.assign(window.pointReview.state,{selected:pid,message:''});refreshReview();},refresh:refreshReview,reload:fetchView,watchChecks};}
+function refreshReview(){
+ if(!view?.version.editable)return;
+ const ctx=reviewCtx();$('#review').replaceChildren(window.pointReview.render(view,ctx));
+ mapSection?.updateReview(window.pointReview.marks(view,ctx));
+}
+async function fetchView(){
+ const res=await fetch(`../api/versions/${encodeURIComponent(id)}`,{cache:'no-store'});
+ if(!res.ok)throw new Error('load_failed');view=await res.json();render();
+}
+// While a recheck is queued or running, poll this version's own check status, then reload once.
+async function watchChecks(){
+ if(watching)return;watching=true;
+ try{for(let i=0;i<40;i++){await new Promise(r=>setTimeout(r,3000));
+   const res=await fetch(`../api/versions/${encodeURIComponent(id)}/checks`,{cache:'no-store'});if(!res.ok)break;
+   const data=await res.json();if(!data.jobs.some(j=>j.state==='QUEUED'||j.state==='RUNNING')){await fetchView();break;}}}
+ finally{watching=false;}
 }
 async function load(){
  setStatus('loading');

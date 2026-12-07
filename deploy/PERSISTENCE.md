@@ -13,6 +13,7 @@
 | 地图 | `/srv/school-nav/maps` | 私有 OSM 数据只读副本；不放宽 `/home/ubuntu` |
 | 配置 | `/etc/school-nav/upload.env`（root 0600）、`backup.env`、`backup-recipients.txt` | recipients 只含 age 公钥 |
 | 备份 | `/var/backups/school-nav`（schoolnav 0700） | 每晚 03:30 左右；默认保留 7 天，可设 1–14 天 |
+| 重检 | `school-nav-recheck.service` | 点位保存后排队的路线重检任务存在数据库里；worker 只读地图，不需要字段密钥。重启后从数据库继续，运行中超过 10 分钟的任务会被重新执行 |
 
 服务账号 `schoolnav` 无登录 shell；只有 `StateDirectory` 和备份目录可写。
 
@@ -45,6 +46,7 @@ python3 deploy/install_release.py --source /tmp/school-nav-src --commit <sha> \
 | `python -m backend.manage backup` | 备份并按保留期清理；失败写 `backup-status.json` 并返回非零 |
 | `python -m backend.manage rotate-keys N` | 新密钥 `field-key-vN` 放入 credstore 后，把全部密文重加密到 vN；只有这条路径能改冻结行的密文，并逐行核对明文不变、写审计 |
 | `python -m backend.manage verify-backup <set> <identity>` | 在私有临时目录解密并校验一个备份集，结束删除 |
+| `python -m backend.manage recheck-once` | 立即处理排队的重检任务后退出（worker 停止时排查用） |
 
 ## 备份集
 

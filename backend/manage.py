@@ -7,6 +7,8 @@
   rotate-keys N    re-encrypt every student blob to key version N
   backup           create an encrypted backup set and prune past retention
   verify-backup SET IDENTITY   decrypt a set in a temp dir and verify it
+  recheck-worker   run queued route rechecks until stopped (MAP_DATA_DIR = local road snapshot)
+  recheck-once     run queued route rechecks once and exit
 
 Configuration (environment, never committed):
   SCHOOL_NAV_DATABASE_URL   sqlite:////var/lib/school-nav/db/nav.sqlite3
@@ -135,6 +137,24 @@ def main(argv=None):
             pass
         print(json.dumps(backup.verify_restore(backup.make_target(kind, location), args[0], args[1],
                                                state_dir(), cipher)))
+        return 0
+    if cmd in ('recheck-worker', 'recheck-once'):
+        from .map_builder import RoadMap
+        from .recheck import run_forever, run_once
+
+        def roads():
+            folder = os.environ.get('MAP_DATA_DIR')
+            if not folder or not Path(folder).is_dir():
+                raise FileNotFoundError('MAP_DATA_DIR not configured')
+            return RoadMap(folder)
+        check_runtime(engine)
+        if cmd == 'recheck-once':
+            count = 0
+            while run_once(engine, roads):
+                count += 1
+            print(json.dumps(dict(jobs=count)))
+            return 0
+        run_forever(engine, roads)
         return 0
     print(__doc__)
     return 2

@@ -38,7 +38,7 @@ CREDS = Path('/etc/credstore/school-nav')
 STATE = Path('/var/lib/school-nav')
 BACKUPS = Path('/var/backups/school-nav')
 UNITS = ('school-nav-upload.service', 'school-nav-backup.service', 'school-nav-backup.timer',
-         'school-nav-backup-failed.service')
+         'school-nav-backup-failed.service', 'school-nav-recheck.service')
 OLD_ENV = Path('/home/ubuntu/.school-nav-upload.env')
 OLD_DROPIN = Path('/etc/systemd/system/school-nav-upload.service.d/real.conf')
 DB_URL = f'sqlite:///{STATE}/db/nav.sqlite3'
@@ -219,6 +219,8 @@ def main():
         verify_access(release)
         sudo('ln', '-sfn', release, OPT / 'current')
         sudo('systemctl', 'restart', 'school-nav-upload')
+        sudo('systemctl', 'enable', 'school-nav-recheck.service')
+        sudo('systemctl', 'restart', 'school-nav-recheck.service')
         if not DRY:
             print(json.dumps(health().get('storage')))
         if a.backup_recipients:

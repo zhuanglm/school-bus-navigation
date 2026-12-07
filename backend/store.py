@@ -12,7 +12,7 @@ from sqlalchemy import and_, func, or_, select
 
 from .db import new_id, utcnow, write_tx
 from .db.schema import (areas, audit_log, authority_operators, conflicts, idempotency_records, operators,
-                        parse_results, point_candidates, processing_jobs, school_years, schools, source_files,
+                        parse_results, point_candidates, point_decisions, processing_jobs, school_years, schools, source_files,
                         transport_authorities, trip_grants, trip_versions, trips, upload_runs, users,
                         version_dates, version_moves, version_points, version_schools, version_segments,
                         version_steps, version_stops, version_student_notes, version_students)
@@ -23,6 +23,10 @@ BODY_GROUPS = ('MINIVAN', 'MINIBUS', 'BIG_YELLOW', 'UNKNOWN')
 CANDIDATE_SOURCE = {'intersection_candidate': 'INTERSECTION', 'address_candidate': 'ADDRESS',
                     'geocoded_address': 'ADDRESS', 'distance_inferred_candidate': 'ROUTE_BOOK_DISTANCE',
                     'previous_candidate': 'INHERITED', 'school_access_candidate': 'SCHOOL_ACCESS'}
+
+
+# Conflicts that may be accepted with a written basis instead of being fixed (PRD 7.5).
+ACCEPTABLE_KINDS = ('DISTANCE_MISMATCH', 'CHECK_NOT_IMPLEMENTED', 'SOURCE_MISMATCH', 'U_TURN')
 
 
 class StoreError(Exception):
@@ -354,6 +358,10 @@ def _write_point(conn, version, stop, stop_id, step_seq):
     status = location.get('status')
     evidence = {k: location.get(k) for k in ('status', 'reason', 'basis', 'algorithm_version', 'location_comparison',
                                              'review_required', 'not_independent_validation') if k in location}
+    inference = location.get('inference') or {}
+    if inference.get('anchor_stop') is not None:
+        # Dependency for rechecks: this candidate was derived from another stop's position.
+        evidence.update(anchor_stop=inference['anchor_stop'], backwards=inference.get('backwards'))
     if location.get('coordinates') and status in CANDIDATE_SOURCE:
         plan.append((location['coordinates'], CANDIDATE_SOURCE[status]))
     for coords in location.get('candidates') or []:
@@ -501,6 +509,11 @@ def version_view(engine, actor_login, version_id):
         cands = {}
         for c in conn.execute(select(point_candidates).where(point_candidates.c.version_id == v.id)):
             cands.setdefault(c.point_id, []).append(c)
+        decisions = {d.id: dict(id=d.id, action=d.action, decided_at=d.decided_at,
+                                basis=json.loads(d.basis_json).get('text'), revision=d.revision_after)
+                     for d in conn.execute(select(point_decisions).where(
+                         point_decisions.c.id.in_([p.current_decision_id for p in points.values()
+                                                   if p.current_decision_id])))}
         counts = dict(conn.execute(select(version_students.c.stop_id, func.count()).where(
             version_students.c.version_id == v.id).group_by(version_students.c.stop_id)).all())
         out_stops = []
@@ -522,8 +535,13 @@ def version_view(engine, actor_login, version_id):
                                   raw=s.name_raw, name=s.base_name or s.name_raw, load=s.rider_count,
                                   crossing=s.crossing, page=s.source_page, students=None,
                                   student_count=counts.get(s.id, 0), location_state=p.location_state if p else None,
+                                  role=p.point_role if p else None,
+                                  selected_candidate_id=p.selected_candidate_id if p else None,
+                                  decision=decisions.get(p.current_decision_id) if p else None,
                                   candidates=[dict(id=c.id, label=c.label, coordinates=[c.lon, c.lat],
-                                                   source_type=c.source_type, reference_only=c.reference_only)
+                                                   source_type=c.source_type, reference_only=c.reference_only,
+                                                   input_revision=c.input_revision,
+                                                   rederived=bool(json.loads(c.evidence_json or '{}').get('rederived')))
                                               for c in cands.get(p.id, [])] if p else [],
                                   map=location))
         out_steps = []
@@ -537,18 +555,28 @@ def version_view(engine, actor_login, version_id):
                                       road=m.road_raw, dir=m.direction, dist=m.distance_raw, dist_m=m.distance_m,
                                       between_stops=[m.prev_stop_seq, m.next_stop_seq]))
         seq_of_point = {p.id: s.stop_seq for s in stops for p in [points.get(s.id)] if p}
+        from .recheck import segment_inputs  # local: recheck depends on this module
+        inputs = segment_inputs(conn, v)
         segments = []
         for seg in conn.execute(select(version_segments).where(version_segments.c.version_id == v.id)):
             edges = json.loads(seg.edges_json or '{}')
-            item = dict(from_stop=seq_of_point.get(seg.from_point_id), to_stop=seq_of_point.get(seg.to_point_id),
+            item = dict(id=seg.id, from_stop=seq_of_point.get(seg.from_point_id),
+                        to_stop=seq_of_point.get(seg.to_point_id),
                         status=edges.get('status') or 'unresolved', check_state=seg.check_state,
+                        check_current=seg.input_hash is not None and seg.input_hash == inputs[seg.id]['hash'],
+                        route_book_m=edges.get('route_book_m'),
                         road_sequence=edges.get('road_sequence'), distance_m=edges.get('distance_m'),
                         turns_verified=False)
             if seg.geometry_json:
                 item['coordinates'] = json.loads(seg.geometry_json)
             segments.append(item)
-        issues = [dict(id=c.id, kind=c.kind, object_type=c.object_type, object_id=c.object_id, blocking=c.blocking,
-                       state=c.state) for c in conn.execute(select(conflicts).where(conflicts.c.version_id == v.id))]
+        issues = []
+        for c in conn.execute(select(conflicts).where(conflicts.c.version_id == v.id,
+                                                      conflicts.c.state != 'SUPERSEDED')):
+            detail = json.loads(c.detail_json or '{}')
+            issues.append(dict(id=c.id, kind=c.kind, object_type=c.object_type, object_id=c.object_id,
+                               blocking=c.blocking, state=c.state, detail=detail, basis=c.basis,
+                               acceptable=c.kind in ACCEPTABLE_KINDS and detail.get('acceptable') is not False))
         located = sum(1 for s in out_stops if s['map'].get('coordinates'))
         return dict(version=dict(_version_summary(conn, v), trip_id=v.trip_id, run=trip.full_run,
                                  main_route=trip.main_route, shift=trip.shift, editable=v.content_state == 'DRAFT'),

@@ -9,8 +9,19 @@ from pathlib import Path
 
 from werkzeug.serving import make_server
 
+import io
+import json
+import math
+import time
+
+from sqlalchemy import select
+
 from backend.app import create_app
+from backend.db import new_id, utcnow, write_tx
+from backend.db.schema import point_candidates, version_points
 from backend.demo_pdf import demo_pdf
+from backend.map_builder import RoadMap
+from backend.recheck import run_forever
 from storage_helpers import StorageCase, make_cipher
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,4 +56,40 @@ class SavedRunsBrowserTest(StorageCase, unittest.TestCase):
                                     capture_output=True, text=True, timeout=120)
         finally:
             os.unlink(handle.name)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_point_review_candidates_basis_recheck_and_manual_placement(self):
+        origin, step = (-75.7, 45.4), (0.000636 / math.cos(math.radians(45.4)), 0.000636)
+        along = lambda m: [origin[0] + step[0] * m / 100, origin[1] + step[1] * m / 100]  # noqa: E731
+        maps = tempfile.TemporaryDirectory()
+        self.addCleanup(maps.cleanup)
+        nodes = [dict(type='node', id=i + 1, lon=p[0], lat=p[1]) for i, p in enumerate(along(m) for m in (0, 100, 200))]
+        Path(maps.name, 'osm-roads.json').write_text(json.dumps(dict(elements=nodes + [dict(
+            type='way', id=10, nodes=[1, 2, 3], tags=dict(name='Example Road', highway='residential'))])))
+        client = self.app.test_client()
+        job = client.post('/api/uploads', data=dict(authority='OSTA', operator='VOYAGO', vehicle_body_group='BIG_YELLOW',
+                                                    file=(io.BytesIO(demo_pdf()), 'x.pdf'))).get_json()
+        for _ in range(200):
+            if client.get('/api/jobs/' + job['job_id'], headers={'X-Job-Token': job['job_token']}).get_json().get('result'):
+                break
+            time.sleep(.05)
+        version = client.post(f"/api/jobs/{job['job_id']}/runs/0/save", json={'body_group': 'BIG_YELLOW'},
+                              headers={'X-Job-Token': job['job_token'], 'Idempotency-Key': 's'}).get_json()['version_id']
+        engine = self.app.extensions['db']
+        with write_tx(engine) as conn:
+            points = [r.id for r in conn.execute(select(version_points.c.id).where(
+                version_points.c.version_id == version).order_by(version_points.c.step_seq))]
+            for point, metres in ((points[0], 0), (points[1], 100), (points[1], 160)):
+                conn.execute(point_candidates.insert().values(
+                    id=new_id(), version_id=version, point_id=point, lon=along(metres)[0], lat=along(metres)[1],
+                    source_type='INTERSECTION', label=f'c{metres}', input_revision=1, created_at=utcnow()))
+        os.environ['MAP_DATA_DIR'] = maps.name
+        self.addCleanup(os.environ.pop, 'MAP_DATA_DIR', None)
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+        threading.Thread(target=run_forever, args=(self.app.extensions['db'], lambda: RoadMap(maps.name), .2, stop),
+                         daemon=True).start()
+        result = subprocess.run(['node', str(ROOT/'tests/point_review_browser.cjs'),
+                                 f'http://127.0.0.1:{self.server.server_port}', version],
+                                capture_output=True, text=True, timeout=180)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
