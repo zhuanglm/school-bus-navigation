@@ -6,6 +6,8 @@
 
 ## 文档
 
+- **[下一阶段编码交接：Run 保存、路点确认与整条路线审核](docs/IMPLEMENTATION-HANDOFF.md)**：下一编码会话从这里开始，含 UI 源码、依赖顺序及验收。
+
 - [持久化实施方案汇总](docs/PERSISTENCE-PLAN.md)：SQLite、32 表、逐 Run 保存、原 PDF 不留存及短期备份；尚未实现。
 - [Run 列表 UI 评审预览](design/run-library/README.md)：独立示例界面，不接数据库或真实数据。
 
