@@ -57,8 +57,8 @@ window.routeMap=function(run,lang){
      const evidence=stop.map.school_approach;popup.append(node('p',approachLabels.title,'inference-note'));
      for(const row of evidence.per_road)popup.append(node('p',`${row.road}: ${approachLabels.book} ${row.expected_m} m · ${approachLabels.map} ${row.matched_m} m · ${approachLabels.delta} ${row.deviation_m} m`));
    }
-   if(!stop.students.length)popup.append(node('p',labels.none));
-   for(const student of stop.students)popup.append(window.routeStudentCard(student,lang));
+   if(Array.isArray(stop.students)){if(!stop.students.length)popup.append(node('p',labels.none));
+   for(const student of stop.students)popup.append(window.routeStudentCard(student,lang));}else if(typeof run.loadStudents==='function'){const box=node('div',undefined,'student-slot');box.setAttribute('aria-busy','true');popup.append(box);Promise.resolve(run.loadStudents(stop)).then(list=>{box.removeAttribute('aria-busy');if(!list.length)box.append(node('p',labels.none));for(const student of list)box.append(window.routeStudentCard(student,lang));}).catch(()=>{box.removeAttribute('aria-busy');box.append(node('p',labels.none,'error'));});}
    if(!stop.map?.coordinates)popup.append(node('p',`${labels.reason}: ${reasonText(stop.map?.reason)}`,'error'));
  };
  const points=run.stops.filter(s=>s.map?.coordinates);const references=run.stops.filter(s=>s.map?.location_comparison?.reference_coordinates && needsNotice(s.map.location_comparison));const alternatives=run.stops.filter(s=>s.map?.location_comparison?.state==='route_book_ambiguous');const locations=[...points.map(s=>s.map.coordinates),...references.map(s=>s.map.location_comparison.reference_coordinates),...alternatives.flatMap(s=>s.map.location_comparison.route_book_candidates),...mapping.segments.flatMap(s=>s.partial_coordinates||[])];

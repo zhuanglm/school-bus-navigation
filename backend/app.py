@@ -16,6 +16,7 @@ import time
 from flask import Flask, jsonify, request, send_file, session, redirect, render_template_string
 from datetime import timedelta
 from .demo_pdf import demo_pdf
+from .store import StoreError, library, save_run, stop_students, update_vehicle, version_view
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -123,7 +124,7 @@ def create_app(config=None):
                 and hmac.compare_digest((auth.username or '').encode(), app.config['UPLOAD_USER'].encode())
                 and hmac.compare_digest((auth.password or '').encode(), app.config['UPLOAD_PASSWORD'].encode())):
             return None
-        if request.endpoint in {'index','asset'}:
+        if request.endpoint in {'index', 'asset', 'library_page', 'version_page'}:
             return redirect('/school-nav/upload/login')
         return jsonify(error='authentication_required'), 401
 
@@ -260,7 +261,8 @@ def create_app(config=None):
             if len(jobs)>=app.config['MAX_JOBS']:
                 return jsonify(error='queue_full'), 429
             job_id, token = secrets.token_urlsafe(24), secrets.token_urlsafe(32)
-            jobs[job_id] = dict(created=now, token=token, status='queued')
+            jobs[job_id] = dict(created=now, token=token, status='queued', owner=current_login(),
+                                sha256=hashlib.sha256(content).hexdigest(), size=len(content))
         executor.submit(process, job_id, content, preferences, org)
         return jsonify(job_id=job_id, job_token=token, status='queued'), 202
 
@@ -275,13 +277,81 @@ def create_app(config=None):
                 return jsonify(error='expired'),410
             return jsonify(status=current['status'], result=current.get('result'))
 
+    # --- Persistence: per-Run save, accessible Run library, saved versions ---
+
+    def current_login():
+        # One configured account today; every write still records a real user row.
+        return app.config['UPLOAD_USER']
+
+    def storage():
+        if 'db' not in app.extensions:
+            raise StoreError('storage_disabled', 503)
+        return app.extensions['db'], app.extensions['cipher']
+
+    @app.errorhandler(StoreError)
+    def store_error(error):
+        return jsonify(error=error.code, **error.extra), error.status
+
+    @app.post('/api/jobs/<job_id>/runs/<int:run_index>/save')
+    def save_run_draft(job_id, run_index):
+        engine, cipher = storage()
+        body = request.get_json(silent=True) or {}
+        with lock:
+            current = jobs.get(job_id)
+            token = request.headers.get('X-Job-Token', '')
+            live = current if current is not None and hmac.compare_digest(token, current['token']) \
+                and time.monotonic() - current['created'] <= app.config['JOB_TTL'] else None
+            snapshot = dict(live) if live and live.get('status') == 'needs_review' else None
+        receipt = save_run(engine, cipher, current_login(), job_id, run_index,
+                           request.headers.get('Idempotency-Key', ''),
+                           dict(body_group=body.get('body_group'),
+                                wheelchair_accessible=body.get('wheelchair_accessible')), snapshot)
+        return jsonify(receipt)
+
+    @app.get('/api/library')
+    def run_library():
+        engine, _ = storage()
+        return jsonify(runs=library(engine, current_login()))
+
+    @app.get('/api/versions/<version_id>')
+    def saved_version(version_id):
+        engine, _ = storage()
+        return jsonify(version_view(engine, current_login(), version_id))
+
+    @app.get('/api/versions/<version_id>/stops/<stop_id>/students')
+    def saved_stop_students(version_id, stop_id):
+        engine, cipher = storage()
+        response = jsonify(students=stop_students(engine, cipher, current_login(), version_id, stop_id))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @app.put('/api/versions/<version_id>/vehicle')
+    def saved_vehicle(version_id):
+        engine, _ = storage()
+        body = request.get_json(silent=True) or {}
+        try:
+            expected = int(request.headers.get('If-Match', '').strip('"'))
+        except ValueError:
+            return jsonify(error='if_match_required'), 428
+        return jsonify(update_vehicle(engine, current_login(), version_id, expected,
+                                      request.headers.get('Idempotency-Key', ''), body.get('body_group'),
+                                      body.get('wheelchair_accessible'), body.get('basis')))
+
     @app.get('/')
     def index():
         return send_file(ROOT/'backend/web/index.html')
 
+    @app.get('/library')
+    def library_page():
+        return send_file(ROOT/'backend/web/library.html')
+
+    @app.get('/version')
+    def version_page():
+        return send_file(ROOT/'backend/web/version.html')
+
     @app.get('/<name>')
     def asset(name):
-        if name not in {'app.js','map.js','login.js','style.css'}:
+        if name not in {'app.js','map.js','login.js','style.css','library.js','library.css','version.js'}:
             return jsonify(error='not_found'),404
         return send_file(ROOT/'backend/web'/name)
 

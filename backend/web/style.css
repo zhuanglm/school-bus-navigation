@@ -22,3 +22,6 @@ main,.workspace,.upload,.route-map,.map-frame{min-width:0;max-width:100%}.worksp
 .run-context{background:#f4f8fa;border:1px solid #dce5ec;border-radius:10px;padding:10px 14px;margin:10px 0}.run-context p{margin:4px 0}
 .run-vehicle{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:6px}.run-vehicle select{max-width:100%}
 .org-select[hidden]{display:none}
+
+.run-save{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-top:10px}.run-save button,.run-save a{min-height:44px;padding:10px 14px;border-radius:8px;border:0;background:#0b6b6b;color:#fff;font-weight:600;text-decoration:none;display:inline-flex;align-items:center}.run-save button:disabled{background:#9bb3c1}#library-link,#back{color:#fff;min-height:44px;display:inline-flex;align-items:center}
+.vehicle-panel{background:#fff;border:1px solid #d9e3e8;border-radius:10px;padding:12px 16px;margin:12px 0}.vehicle-panel h2{margin:0 0 8px;font-size:1.05rem}.vehicle-panel form{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}.vehicle-panel select,.vehicle-panel button{min-height:44px}#issues ul{padding-left:20px}#issues li{margin:4px 0}
