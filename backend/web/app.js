@@ -25,12 +25,9 @@ row.append(el('strong',t('run_vehicle')),body,el('span',t('wheelchair')),wc,note
 return box;}
 let orgContext=null;
 function fillOrg(){if(!orgContext)return;const a=$('#authority'),o=$('#operator');
-if(!a.options.length)orgContext.authorities.forEach(x=>{const opt=el('option',`${x.code} · ${x.name}`);opt.value=x.code;a.append(opt);});
-const ops=orgContext.operators.filter(x=>(x.authorities||[]).includes(a.value)),keep=o.value;o.replaceChildren();ops.forEach(x=>{const opt=el('option',x.name);opt.value=x.code;o.append(opt);});if(ops.some(x=>x.code===keep))o.value=keep;
-const auth=orgContext.authorities.find(x=>x.code===a.value),op=ops.find(x=>x.code===o.value);
-$('#authority-name').textContent=auth?`${auth.code} · ${auth.name}`:'—';$('#operator-name').textContent=op?op.name:'—';
-// Single preconfigured choice: show it as context instead of an extra control.
-$('#org-select').hidden=orgContext.authorities.length<2&&ops.length<2;}
+if(!a.options.length){orgContext.authorities.forEach(x=>{const opt=el('option',`${x.code} · ${x.name}`);opt.value=x.code;a.append(opt);});if(orgContext.default_authority)a.value=orgContext.default_authority;}
+const ops=orgContext.operators.filter(x=>(x.authorities||[]).includes(a.value)),keep=o.value;o.replaceChildren();ops.forEach(x=>{const opt=el('option',x.name);opt.value=x.code;o.append(opt);});if(ops.some(x=>x.code===keep))o.value=keep;else if(ops.some(x=>x.code===orgContext.default_operator))o.value=orgContext.default_operator;
+}
 $('#authority').onchange=fillOrg;$('#operator').onchange=fillOrg;
 fetch('../api/context').then(r=>r.ok?r.json():Promise.reject(r)).then(c=>{orgContext=c;fillOrg();}).catch(()=>{});
 function render(){if(!data)return;$('#results').hidden=false;$('#summary').replaceChildren();const all=data.runs;

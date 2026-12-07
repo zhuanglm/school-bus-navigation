@@ -28,6 +28,8 @@ WHEELCHAIR_VALUES = {'true': True, 'false': False, 'unknown': None}
 DEFAULT_ORG_CONTEXT = {
     'authorities': [{'code': 'OSTA', 'name': 'Ottawa Student Transportation Authority'}],
     'operators': [{'code': 'VOYAGO', 'name': 'Voyago', 'aliases': ['VOYAGO'], 'authorities': ['OSTA']}],
+    'default_authority': 'OSTA',
+    'default_operator': 'VOYAGO',
 }
 
 
