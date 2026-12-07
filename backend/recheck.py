@@ -36,11 +36,15 @@ from prototype.road_geometry import meters
 ALGORITHM = 'recheck-4'  # 2: per-road distances; 3: source-precision tolerance; 4: per occurrence, full precision
 STALE_RUNNING = timedelta(minutes=10)
 ATTACH_M = 50          # a stop further than this from its route-book road is not on that road
-# Distance tolerance comes only from how precisely the route book prints each
-# distance. PROVISIONAL: Voyago's rounding rule is not yet verified on real
-# samples. It is never the 30 m position tolerance, and it never relaxes road
-# order, turn, direction or U-turn checks.
-TOLERANCE_RULE = dict(rule='route_book_precision', provisional=True)
+# Route errors (missing road, wrong order, direction, turn, U-turn without basis)
+# fail on their own and are never softened by distance. When the route matches,
+# a length difference is recorded as "distance to be reviewed": route-book and
+# map distance with the difference, settled by a person with a recorded basis.
+# The system does not decide whether the book or the map is off and never moves
+# a stop. Only differences within the printed precision are left unraised; that
+# precision is PROVISIONAL until Voyago's rule is checked, and a map-distance
+# allowance is to be set later from real samples. Never the 30 m position rule.
+TOLERANCE_RULE = dict(rule='route_book_precision', provisional=True, map_allowance=None, source_judged=False)
 log = logging.getLogger(__name__)
 
 

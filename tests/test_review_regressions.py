@@ -115,6 +115,12 @@ class ArrivalHeadingTest(RegressionCase, unittest.TestCase):
         self.assertEqual(first.check_state, 'PASSED')
         self.assertEqual(second.check_state, 'CONFLICT')
         self.assertEqual([c.kind for c in self.open() if c.object_id == second.id], ['DISCONNECTED'])
+        # A route error is never settled by a basis the way a distance difference is.
+        from backend.store import StoreError
+        [route_error] = self.open('DISCONNECTED')
+        with self.assertRaises(StoreError):
+            accept_conflict(self.engine, 'tester', self.version, route_error.id, self.revision(), 'r',
+                            dict(text='distance looked close'))
 
 
 class SchoolAccessTest(RegressionCase, unittest.TestCase):
@@ -154,6 +160,10 @@ class PerRoadDistanceTest(RegressionCase, unittest.TestCase):
         self.assertTrue(issue['tolerance']['provisional'])
         self.assertEqual([(r['road'], r['expected_m'], round(r['matched_m'])) for r in issue['roads']],
                          [('EXAMPLE RD', 135, 100)])
+        self.assertFalse(issue['tolerance']['source_judged'])  # book vs map is not decided by the system
+        with self.engine.connect() as conn:  # the confirmed school position stays where it was put
+            school = conn.execute(select(version_points).where(version_points.c.id == self.points[1])).one()
+        self.assertEqual([school.selected_lon, school.selected_lat], SCHOOL)
         per_road = json.loads(segment.edges_json)['per_road']
         self.assertEqual([r['road'] for r in per_road], ['EXAMPLE RD', 'DEMO SCHOOL ACC'])
 
