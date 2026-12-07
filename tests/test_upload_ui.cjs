@@ -1,0 +1,52 @@
+// Exercise upload flow failures and recovery with synthetic responses only.
+'use strict';
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const path=require('node:path');
+class Element{
+ constructor(tag){this.tag=tag;this.children=[];this.attrs={};this.className='';this.hidden=false;this.disabled=false;this.textContent='';}
+ append(...items){this.children.push(...items);}
+ replaceChildren(...items){this.children=items;this._value=undefined;}
+ setAttribute(k,v){this.attrs[k]=String(v);}
+ get options(){return this.children.filter(c=>c.tag==='option');}
+ set value(v){this._value=v;}
+ get value(){if(this._value!==undefined)return this._value;return (this.options.find(o=>o.selected)||this.options[0])?.value||'';}
+ get classList(){return {contains:name=>this.className.split(' ').includes(name)};}
+}
+const contextData={authorities:[{code:'OSTA',name:'Example Authority'}],operators:[{code:'VOYAGO',name:'Voyago',authorities:['OSTA']}]};
+const response=(status,value)=>({status,ok:status>=200&&status<300,json:async()=>value});
+const settled=()=>new Promise(resolve=>setImmediate(resolve));
+function harness(fetcher){
+ const elements={};for(const id of ['authority','operator','vehicle-body','wheelchair','language'])elements[id]=new Element('select');
+ for(const id of ['form','status','submit','org-retry','org-select','authority-name','operator-name','results','summary','runs','details','logout','file'])elements[id]=new Element(id==='form'?'form':'div');
+ elements.form.elements={authority:elements.authority,operator:elements.operator,vehicle_body_group:elements['vehicle-body'],wheelchair_accessible:elements.wheelchair};
+ elements.file.files=[{name:'synthetic.pdf',size:100}];elements['vehicle-body'].value='BIG_YELLOW';elements.wheelchair.value='false';
+ class Form{constructor(){this.fields=new Map();}append(k,v){this.fields.set(k,v);}get(k){return this.fields.get(k);}}
+ const sandbox={console,document:{createElement:tag=>new Element(tag),querySelector:s=>elements[s.slice(1)],querySelectorAll:()=>[],documentElement:{}},window:{routeMap:()=>new Element('map'),routeStudentCard:()=>new Element('student')},location:{href:''},fetch:fetcher,FormData:Form,setTimeout:fn=>queueMicrotask(fn)};
+ vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../backend/web/app.js'),'utf8'),sandbox);
+ return {elements,sandbox};
+}
+(async()=>{
+ let fail=true,submitted;
+ const parsed={header:{route:'TEST',operator:'Voyago'},upload_context:{authority:contextData.authorities[0],operator:contextData.operators[0],operator_check:'match'},runs:[{run:'TEST.001',stops:[],steps:[],checks:{ok:true,issues:[],warnings:[]},vehicle:{body_group:'BIG_YELLOW',wheelchair_accessible:false,source:'upload_default'}}]};
+ const h=harness(async(url,options)=>{
+  if(url==='../api/context')return response(fail?503:200,contextData);
+  if(url==='../api/uploads'){submitted=options.body;return response(202,{job_id:'test-job',job_token:'test-token'});}
+  return response(200,{status:'needs_review',result:parsed});
+ });
+ await settled();assert(h.elements.submit.disabled);assert(!h.elements['org-retry'].hidden);assert(h.elements.status.textContent.includes('重试'));
+ fail=false;await h.elements['org-retry'].onclick();assert(!h.elements.submit.disabled);assert(h.elements['org-retry'].hidden);
+ await h.elements.form.onsubmit({preventDefault(){}});
+ assert.equal(submitted.get('authority'),'OSTA');assert.equal(submitted.get('operator'),'VOYAGO');assert.equal(submitted.get('vehicle_body_group'),'BIG_YELLOW');assert.equal(submitted.get('wheelchair_accessible'),'false');
+ assert.equal(h.elements.results.hidden,false);
+ const all=root=>[root,...root.children.flatMap(all)];
+ const runRow=all(h.elements.details).find(e=>e.className==='run-vehicle');
+ const selectors=runRow.children.filter(e=>e.tag==='select');selectors[0].value='MINIBUS';selectors[0].onchange();
+ assert.equal(parsed.runs[0].vehicle.body_group,'MINIBUS');assert.equal(parsed.runs[0].vehicle.source,'run_override');assert(all(runRow).some(e=>String(e.textContent).includes('尚未保存')));
+ console.log('PASS: organization load failure is visible and retry recovers; upload carries vehicle/org choices; run override stays explicitly unsaved');
+ const expiredContext=harness(async()=>response(401,{error:'authentication_required'}));await settled();assert.equal(expiredContext.sandbox.location.href,'login');
+ const expiredPoll=harness(async url=>url==='../api/context'?response(200,contextData):url==='../api/uploads'?response(202,{job_id:'test-job',job_token:'test-token'}):response(401,{error:'authentication_required'}));
+ await settled();await expiredPoll.elements.form.onsubmit({preventDefault(){}});assert.equal(expiredPoll.sandbox.location.href,'login');
+ console.log('PASS: expired sessions redirect at both context loading and job polling');
+})().catch(error=>{console.error(error);process.exitCode=1;});
