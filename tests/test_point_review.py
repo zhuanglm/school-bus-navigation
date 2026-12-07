@@ -2,6 +2,7 @@
 import io
 import json
 import math
+import os
 import tempfile
 import time
 import unittest
@@ -28,7 +29,9 @@ def along(metres):
     return [ORIGIN[0] + NE_100M[0] * k, ORIGIN[1] + NE_100M[1] * k]
 
 
-class PointReviewTest(StorageCase, unittest.TestCase):
+class ReviewFixture(StorageCase):
+    """A saved synthetic Run on a synthetic road, with helpers to decide points."""
+
     def setUp(self):
         self.make_db()
         self.maps = tempfile.TemporaryDirectory()
@@ -38,6 +41,9 @@ class PointReviewTest(StorageCase, unittest.TestCase):
         self.app = self.new_app()
         self.client = self.app.test_client()
         self.version, self.points = self.saved_version()
+        # Checks hash the road snapshot named by MAP_DATA_DIR; set after parsing so the upload stays unlocated.
+        os.environ['MAP_DATA_DIR'] = self.maps.name
+        self.addCleanup(os.environ.pop, 'MAP_DATA_DIR', None)
 
     def new_app(self, login='tester'):
         return create_app({'TESTING': True, 'DATABASE_URL': self.url, 'STATE_DIR': self.tmp.name,
@@ -93,6 +99,8 @@ class PointReviewTest(StorageCase, unittest.TestCase):
             q = select(conflicts).where(conflicts.c.version_id == self.version, conflicts.c.state == 'OPEN')
             return [c for c in conn.execute(q) if kind is None or c.kind == kind]
 
+
+class PointReviewTest(ReviewFixture, unittest.TestCase):
     def test_confirm_writes_decision_revision_and_durable_recheck_job(self):
         before = self.revision()
         response = self.place(self.points[0], 0, 'p0')

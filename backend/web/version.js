@@ -31,9 +31,41 @@ function render(){
   run.review=Object.assign(window.pointReview.marks(view,reviewCtx()),{locations:view.run.stops.flatMap(s=>s.candidates.map(c=>c.coordinates))});
  }
  mapSection=window.routeMap(run,lang);$('#map').replaceChildren(mapSection);
- $('#review').hidden=!v.editable;if(v.editable)refreshReview();
+ $('#review').hidden=!v.editable;if(v.editable)refreshReview();else $('#review').replaceChildren();
 }
-let mapSection=null,watching=false;
+let mapSection=null,watching=false,approval=null,approvalMsg='',approvalError=false;
+const approvalWords={
+ zh:{title:'整条路线',items:{points_confirmed:'全部点位已确认',segments_checked:'全部路段已按当前内容检查完成',no_blocking_issues:'没有未处理的阻止问题',access:'你有这条行程的访问权'},effective:'生效日期（留空表示今天）',approve:'批准整条路线',approving:'正在批准…',approved:'已批准并冻结。',pending:(d,tz)=>`已批准，计划 ${d} 生效（${tz}）。到日期后仍需人工启用，不会自动切换。`,activate:'启用此版本',not_yet:(d)=>`${d} 之前不能启用。`,activated:'已启用。',edit:'编辑（建立修订草稿）',edit_hint:'修改会建立你自己的修订草稿，当前版本保持不变。',blocked:'还不能批准：',baseline:'这条行程的当前生效版本已变化，请重新打开后再批准。',failed:'操作失败，请重试。',frozen:'此版本已冻结，内容不能直接修改。'},
+ en:{title:'Whole route',items:{points_confirmed:'All points confirmed',segments_checked:'All segments checked for the current content',no_blocking_issues:'No open blocking issues',access:'You have access to this trip'},effective:'Effective date (empty = today)',approve:'Approve whole route',approving:'Approving…',approved:'Approved and frozen.',pending:(d,tz)=>`Approved for ${d} (${tz}). It must still be activated manually on or after that date.`,activate:'Activate this version',not_yet:(d)=>`Cannot be activated before ${d}.`,activated:'Activated.',edit:'Edit (create revision draft)',edit_hint:'Edits go into your own revision draft; this version stays unchanged.',blocked:'Not ready to approve:',baseline:'The active version of this trip changed. Reopen and approve again.',failed:'Something went wrong. Please try again.',frozen:'This version is frozen and cannot be edited directly.'},
+ fr:{title:'Trajet complet',items:{points_confirmed:'Tous les points confirmés',segments_checked:'Tous les tronçons vérifiés pour le contenu actuel',no_blocking_issues:'Aucun problème bloquant ouvert',access:'Vous avez accès à ce trajet'},effective:'Date d’entrée en vigueur (vide = aujourd’hui)',approve:'Approuver le trajet',approving:'Approbation…',approved:'Approuvé et figé.',pending:(d,tz)=>`Approuvé pour le ${d} (${tz}). Activation manuelle requise à partir de cette date.`,activate:'Activer cette version',not_yet:(d)=>`Impossible d’activer avant le ${d}.`,activated:'Activé.',edit:'Modifier (créer un brouillon)',edit_hint:'Les modifications vont dans votre brouillon ; cette version reste inchangée.',blocked:'Pas encore prêt :',baseline:'La version en vigueur a changé. Rouvrez puis approuvez de nouveau.',failed:'Échec. Réessayez.',frozen:'Version figée : contenu non modifiable directement.'}
+};
+async function loadApproval(){
+ const res=await fetch(`../api/versions/${encodeURIComponent(id)}/approval`,{cache:'no-store'});approval=res.ok?await res.json():null;renderApproval();
+}
+async function approvalPost(path,body,headers){
+ const res=await fetch(`../api/versions/${encodeURIComponent(id)}/${path}`,{method:'POST',headers:Object.assign({'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},headers||{}),body:JSON.stringify(body||{})});
+ return [res,await res.json().catch(()=>({}))];
+}
+function renderApproval(){
+ const box=$('#approval'),A=approvalWords[lang];if(!approval||!view){box.hidden=true;return;}
+ box.hidden=false;box.replaceChildren(node('h2',A.title));
+ if(approvalMsg){const m=node('p',approvalMsg,approvalError?'error':'review-ok');m.setAttribute('role','status');box.append(m);}
+ if(approval.content_state==='DRAFT'&&approval.items){
+  const list=node('ul',undefined,'approval-items');for(const item of approval.items)list.append(node('li',`${item.ok?'✓':'✗'} ${A.items[item.code]||item.code}${!item.ok&&item.count?` (${item.count})`:''}`,item.ok?'check-passed':'check-conflict'));box.append(list);
+  const form=node('form');const label=node('label');label.append(node('span',A.effective));const date=node('input');date.type='date';date.id='effective-from';label.append(date);
+  const go=node('button',A.approve);go.type='submit';go.disabled=!approval.ready;form.append(label,go);
+  form.onsubmit=async e=>{e.preventDefault();go.disabled=true;approvalMsg=A.approving;approvalError=false;
+   const [res,data]=await approvalPost('approve',{effective_from:date.value||null,expected_active_version_id:approval.active_version_id},{'If-Match':`"${view.version.draft_revision}"`});
+   approvalMsg=res.ok?(data.lifecycle_state==='ACTIVE'?A.approved:A.pending(data.effective_from,data.timezone)):data.error==='baseline_changed'?A.baseline:data.error==='approval_blocked'?A.blocked:A.failed;approvalError=!res.ok;
+   await fetchView();await loadApproval();};
+  box.append(form);return;}
+ box.append(node('p',A.frozen,'hint'));
+ if(approval.lifecycle_state==='PENDING_EFFECTIVE'){box.append(node('p',A.pending(approval.effective_from,approval.timezone)));
+  const act=node('button',A.activate);act.type='button';act.disabled=!approval.can_activate;if(!approval.can_activate)box.append(node('p',A.not_yet(approval.effective_from),'hint'));
+  act.onclick=async()=>{const [res,data]=await approvalPost('activate',{expected_active_version_id:approval.active_version_id});approvalMsg=res.ok?A.activated:data.error==='baseline_changed'?A.baseline:A.failed;approvalError=!res.ok;await fetchView();await loadApproval();};box.append(act);}
+ const edit=node('button',A.edit);edit.type='button';edit.onclick=async()=>{const [res,data]=await approvalPost('revisions');if(res.ok)location.href=`version?id=${encodeURIComponent(data.version_id)}`;else{approvalMsg=A.failed;approvalError=true;renderApproval();}};
+ box.append(node('p',A.edit_hint,'hint'),edit);
+}
 function reviewCtx(){return {lang,versionId:id,canPlace:!!mapSection?.canPlace,select(pid){Object.assign(window.pointReview.state,{selected:pid,message:''});refreshReview();},refresh:refreshReview,reload:fetchView,watchChecks};}
 function refreshReview(){
  if(!view?.version.editable)return;
@@ -42,7 +74,7 @@ function refreshReview(){
 }
 async function fetchView(){
  const res=await fetch(`../api/versions/${encodeURIComponent(id)}`,{cache:'no-store'});
- if(!res.ok)throw new Error('load_failed');view=await res.json();render();
+ if(!res.ok)throw new Error('load_failed');view=await res.json();render();if(view.version.editable)loadApproval();
 }
 // While a recheck is queued or running, poll this version's own check status, then reload once.
 async function watchChecks(){
@@ -58,7 +90,7 @@ async function load(){
   if(res.status===401){location.href='login';return;}
   const body=await res.json().catch(()=>({}));
   if(!res.ok)throw new Error(res.status===404?'not_found':body.error==='storage_disabled'?'storage':'load_failed');
-  view=body;setStatus('');render();
+  view=body;setStatus('');render();loadApproval();
  }catch(error){view=null;setStatus(words.zh[error.message]?error.message:'load_failed',true);}
 }
 function vehicleChoice(){const wc=$('#wheelchair').value;return {body_group:$('#vehicle-body').value,wheelchair_accessible:wc==='unknown'?null:wc==='true',basis:'user_confirmed'};}
@@ -76,6 +108,6 @@ $('#vehicle-form').onsubmit=async e=>{
  }catch(error){msg.textContent=w().failed;msg.className='error';}
  finally{button.disabled=false;}
 };
-$('#language').onchange=e=>{lang=e.target.value;render();};
+$('#language').onchange=e=>{lang=e.target.value;render();renderApproval();};
 $('#logout').onclick=async()=>{await fetch('../api/logout',{method:'POST'}).catch(()=>{});location.href='login';};
 render();load();

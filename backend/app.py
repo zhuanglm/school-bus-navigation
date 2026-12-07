@@ -15,6 +15,7 @@ import time
 
 from flask import Flask, jsonify, request, send_file, session, redirect, render_template_string
 from datetime import timedelta
+from .approval import activate, approval_status, approve, create_revision
 from .demo_pdf import demo_pdf
 from .review import accept_conflict, checks, decide_point, request_recheck
 from .store import StoreError, library, save_run, stop_students, update_vehicle, version_view
@@ -393,6 +394,31 @@ def create_app(config=None):
     def version_checks(version_id):
         engine, _ = storage()
         return jsonify(checks(engine, current_login(), version_id))
+
+    # --- Whole-Run approval, activation and revision drafts (PR 4) ---
+
+    @app.get('/api/versions/<version_id>/approval')
+    def version_approval(version_id):
+        engine, _ = storage()
+        return jsonify(approval_status(engine, current_login(), version_id))
+
+    @app.post('/api/versions/<version_id>/approve')
+    def version_approve(version_id):
+        engine, _ = storage()
+        return jsonify(approve(engine, current_login(), version_id, if_match(),
+                               request.headers.get('Idempotency-Key', ''), request.get_json(silent=True) or {}))
+
+    @app.post('/api/versions/<version_id>/activate')
+    def version_activate(version_id):
+        engine, _ = storage()
+        return jsonify(activate(engine, current_login(), version_id, request.headers.get('Idempotency-Key', ''),
+                                request.get_json(silent=True) or {}))
+
+    @app.post('/api/versions/<version_id>/revisions')
+    def version_revision(version_id):
+        engine, cipher = storage()
+        return jsonify(create_revision(engine, cipher, current_login(), version_id,
+                                       request.headers.get('Idempotency-Key', '')))
 
     @app.get('/')
     def index():
