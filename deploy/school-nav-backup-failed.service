@@ -1,0 +1,7 @@
+[Unit]
+Description=Record a failed School Navigation backup
+
+[Service]
+Type=oneshot
+# The web page also warns once the last successful backup is over 36 hours old.
+ExecStart=/usr/bin/systemd-cat -t school-nav-backup -p err /bin/echo "school-nav backup or retention pruning FAILED; see journalctl -u school-nav-backup"

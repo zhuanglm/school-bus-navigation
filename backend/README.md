@@ -40,3 +40,6 @@ API 前缀 `/school-nav/api/`：`GET health`、`POST uploads`、`GET jobs/<id>`�
 
 
 2026-12-07 上传首页：正式页面取消示例下载，真实模式 `/api/demo.pdf` 返回 404。上传必填平台配置的 `authority`／`operator` 和 `vehicle_body_group`（BIG_YELLOW／MINIBUS／MINIVAN／UNKNOWN），`wheelchair_accessible` 为 true／false／unknown 的表单字符串；`GET /api/context` 返回当前可选组织。默认 OSTA／Voyago，`ORG_CONTEXT` 可由平台配置覆盖。解析后核对 PDF 运营方，每个 Run 继承上传车型默认值；在预览内修改 Run 车型尚不持久保存，也不重算路线。组织加载失败可重试，过期会话返回登录；原有 API 客户端上传时同样需要这些表单字段。
+
+
+2026-12-07 存储地基：新增 SQLite 数据库、Alembic 迁移、字段加密与备份框架，见 [deploy/PERSISTENCE.md](../deploy/PERSISTENCE.md)。设置 `SCHOOL_NAV_DATABASE_URL` 后应用启动时检查运行库、schema 和密钥，`/api/health` 增加 `storage` 状态；未设置时行为与此前相同。上传预览仍在内存中，按 Run 保存在下一个 PR 实现。测试：`python -m pytest -q tests`（备份测试需要 `age`）。

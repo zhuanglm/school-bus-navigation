@@ -1,0 +1,22 @@
+[Unit]
+Description=School Navigation encrypted database backup (7-14 day retention)
+OnFailure=school-nav-backup-failed.service
+
+[Service]
+Type=oneshot
+User=schoolnav
+Group=schoolnav
+WorkingDirectory=/opt/school-nav/current
+EnvironmentFile=/etc/school-nav/backup.env
+Environment=SCHOOL_NAV_DATABASE_URL=sqlite:////var/lib/school-nav/db/nav.sqlite3
+Environment=SCHOOL_NAV_STATE_DIR=/var/lib/school-nav
+StateDirectory=school-nav
+StateDirectoryMode=0700
+ExecStart=/opt/school-nav/current/.venv/bin/python -m backend.manage backup
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/backups/school-nav
+MemoryMax=512M

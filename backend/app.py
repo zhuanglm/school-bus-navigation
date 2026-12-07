@@ -42,6 +42,39 @@ def operator_check(pdf_operator, operator):
     return 'match' if raw in names else 'mismatch'
 
 
+def init_storage(app):
+    """Refuse to start on an unsafe runtime, an outdated schema or missing keys."""
+    from .crypto import FieldCipher
+    from .db import check_runtime, make_engine
+    from .manage import schema_state
+    engine = make_engine(app.config['DATABASE_URL'])
+    check_runtime(engine)
+    state = schema_state(engine, app.config['DATABASE_URL'])
+    if not state['at_head']:
+        raise RuntimeError('database_schema_not_at_head')
+    app.extensions['db'] = engine
+    app.extensions['cipher'] = app.config.get('FIELD_CIPHER') or FieldCipher.from_directory()
+
+
+BACKUP_STALE_SECONDS = 36 * 3600
+
+
+def storage_health(app):
+    if 'db' not in app.extensions:
+        return dict(enabled=False)
+    status_file = Path(app.config['STATE_DIR']) / 'backup-status.json'
+    try:
+        status = json.loads(status_file.read_text())
+    except (OSError, ValueError):
+        status = {}
+    last = status.get('last_success_at')
+    age = time.time() - time.mktime(time.strptime(last, '%Y-%m-%dT%H:%M:%SZ')) + time.timezone if last else None
+    # Only times and states: no paths, error text or data.
+    return dict(enabled=True, backup_last_success_at=last,
+                backup_stale=age is None or age > BACKUP_STALE_SECONDS,
+                backup_prune_ok=status.get('prune_ok'), backup_offsite=bool(status.get('offsite')))
+
+
 def create_app(config=None):
     app = Flask(__name__, static_folder=None)
     app.config.update(MAX_CONTENT_LENGTH=5*1024*1024+65536,
@@ -53,9 +86,13 @@ def create_app(config=None):
                       SESSION_COOKIE_NAME='school_nav_session', SESSION_COOKIE_SECURE=True,
                       SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
                       PERMANENT_SESSION_LIFETIME=timedelta(days=30),
-                      ORG_CONTEXT=json.loads(os.environ['ORG_CONTEXT']) if os.environ.get('ORG_CONTEXT') else DEFAULT_ORG_CONTEXT)
+                      ORG_CONTEXT=json.loads(os.environ['ORG_CONTEXT']) if os.environ.get('ORG_CONTEXT') else DEFAULT_ORG_CONTEXT,
+                      DATABASE_URL=os.environ.get('SCHOOL_NAV_DATABASE_URL'),
+                      STATE_DIR=os.environ.get('SCHOOL_NAV_STATE_DIR', '/var/lib/school-nav'))
     if config:
         app.config.update(config)
+    if app.config['DATABASE_URL']:
+        init_storage(app)
     sample = demo_pdf()
     demo_hash = hashlib.sha256(sample).digest()
     jobs, lock = {}, threading.Lock()
@@ -131,7 +168,8 @@ def create_app(config=None):
     @app.get('/api/health')
     def health():
         return jsonify(status='ok', mode='real_pdf' if app.config['REAL_UPLOADS'] else 'synthetic_only',
-                       real_uploads_enabled=app.config['REAL_UPLOADS'])
+                       real_uploads_enabled=app.config['REAL_UPLOADS'],
+                       storage=storage_health(app))
 
     @app.get('/api/context')
     def context():
