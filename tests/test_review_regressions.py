@@ -176,6 +176,53 @@ class PerRoadDistanceTest(RegressionCase, unittest.TestCase):
         self.assertIn(receipt['lifecycle_state'], ('ACTIVE', 'PENDING_EFFECTIVE'))
 
 
+class RepeatedRoadTest(RegressionCase, unittest.TestCase):
+    """A road driven twice is measured per occurrence; a total that happens to agree never passes it."""
+
+    def setUp(self):
+        super().setUp()
+        p1 = offset(A, 100, 90)
+        q1 = offset(p1, 100, 0)
+        q2 = offset(q1, 100, 90)
+        p3 = offset(p1, 100, 90)
+        self.end = offset(p3, 100, 90)
+        nodes = [dict(type='node', id=i, lon=p[0], lat=p[1]) for i, p in
+                 ((1, A), (2, p1), (3, q1), (4, q2), (5, p3), (6, self.end))]
+        ways = [dict(type='way', id=10, nodes=[1, 2], tags=dict(name='Main Street', highway='residential')),
+                dict(type='way', id=11, nodes=[2, 3, 4, 5], tags=dict(name='Loop Road', highway='residential')),
+                dict(type='way', id=12, nodes=[5, 6], tags=dict(name='Main Street', highway='residential'))]
+        Path(self.maps.name, 'osm-roads.json').write_text(json.dumps(dict(elements=nodes + ways)))
+        # Route book 150 + 200 + 150 m; the map has 100 + 300 + 100 m. Totals agree at 500 m.
+        self.save(['FIRST', 'SECOND'], [
+            stop(1, 1, ''), move(2, 'Continue', 'MAIN ST', 'E', 150), move(3, 'Turn Left', 'LOOP RD', 'N', 200),
+            move(4, 'Turn Left', 'MAIN ST', 'E', 150), stop(2, 5, '')])
+        self.pin(0, A, 'a')
+        self.pin(1, self.end, 'b')
+
+    def test_each_occurrence_is_checked_in_route_order(self):
+        self.drain()
+        [segment] = self.segments()
+        self.assertEqual(segment.check_state, 'CONFLICT')
+        [issue] = [json.loads(c.detail_json) for c in self.open('DISTANCE_MISMATCH')]
+        self.assertEqual([(r['road'], r['expected_m'], round(r['matched_m'])) for r in issue['roads']],
+                         [('MAIN ST', 150, 100), ('LOOP RD', 200, 300), ('MAIN ST', 150, 100)])
+
+    def test_occurrences_that_cannot_be_split_are_incomplete_not_passed(self):
+        from unittest import mock
+        with mock.patch.object(RoadMap, 'per_road_distances', staticmethod(lambda groups, edges: (None, None))):
+            self.drain()
+        [segment] = self.segments()
+        self.assertEqual(segment.check_state, 'CONFLICT')
+        [issue] = [json.loads(c.detail_json) for c in self.open('DISTANCE_MISMATCH')]
+        self.assertTrue(issue['incomplete'])
+
+    def test_unsplittable_path_returns_nothing(self):
+        groups = [dict(road='A', moves=[dict(dist_m=1)]), dict(road='B', moves=[dict(dist_m=1)]),
+                  dict(road='A', moves=[dict(dist_m=1)])]
+        edges = [(1, 2, 5.0, 'A', None)]  # the B stage had no edge of its own
+        self.assertEqual(RoadMap.per_road_distances(groups, edges), (None, None))
+
+
 class SourcePrecisionTest(RegressionCase, unittest.TestCase):
     """Tolerance is the precision the route book prints, not a fixed margin and not the 30 m position rule."""
 
@@ -183,6 +230,7 @@ class SourcePrecisionTest(RegressionCase, unittest.TestCase):
         from backend.recheck import source_tolerance_m
         self.assertEqual([source_tolerance_m(r) for r in ('0.1 km', '0.10 km', '1.25 km', '100 m', '120 m', '123 m')],
                          [50, 5, 5, 50, 5, .5])
+        self.assertAlmostEqual(source_tolerance_m('904.36 m'), .005)  # kept, not rounded to 0.0
 
     def run_with(self, raw):
         self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100, raw),
@@ -191,6 +239,11 @@ class SourcePrecisionTest(RegressionCase, unittest.TestCase):
         self.pin(1, offset(A, 140, 45), 'b')  # 140 m along the road
         self.drain()
         return self.segments()[0]
+
+    def test_centimetre_tolerance_is_reported_unrounded(self):
+        self.run_with('100.00 m')
+        [issue] = [json.loads(c.detail_json) for c in self.open('DISTANCE_MISMATCH')]
+        self.assertAlmostEqual(issue['roads'][0]['tolerance_m'], .005)
 
     def test_difference_inside_rounding_does_not_block(self):
         self.assertEqual(self.run_with('0.1 km').check_state, 'PASSED')  # 40 m off, printed to ±50 m

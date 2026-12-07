@@ -33,7 +33,7 @@ from .map_builder import distance_rounding_m
 from .store import canonical_hash
 from prototype.road_geometry import meters
 
-ALGORITHM = 'recheck-3'  # 2: per-road route-book distances; 3: tolerance from route-book precision
+ALGORITHM = 'recheck-4'  # 2: per-road distances; 3: source-precision tolerance; 4: per occurrence, full precision
 STALE_RUNNING = timedelta(minutes=10)
 ATTACH_M = 50          # a stop further than this from its route-book road is not on that road
 # Distance tolerance comes only from how precisely the route book prints each
@@ -148,22 +148,19 @@ def source_tolerance_m(raw):
     return distance_rounding_m(raw)
 
 
-def distance_findings(moves, per_road, map_m):
-    """Roads (or, when a road repeats, the whole segment) whose map length is outside the source precision."""
+def distance_findings(moves, per_road):
+    """Road occurrences, in route order, whose map length is outside the source precision.
+
+    Tolerances keep full precision (904.36 m printed to the centimetre gives
+    0.005 m); how printing precision relates to measurement accuracy is still open.
+    """
     by_step = {m['step_seq']: m for m in moves}
     rows = []
-    if per_road:
-        for road in per_road:
-            group = [by_step[s] for s in road['step_seqs'] if s in by_step]
-            rows.append(dict(road=road['road'], distance_raw=[m['dist'] for m in group], expected_m=road['expected_m'],
-                             matched_m=road['matched_m'], deviation_m=road['deviation_m'], step_seqs=road['step_seqs'],
-                             tolerance_m=round(sum(source_tolerance_m(m['dist']) for m in group), 1)))
-    else:
-        expected = sum(m['dist_m'] for m in moves)
-        rows.append(dict(road=None, distance_raw=[m['dist'] for m in moves], expected_m=round(expected, 1),
-                         matched_m=map_m, deviation_m=round(map_m - expected, 1),
-                         step_seqs=[m['step_seq'] for m in moves],
-                         tolerance_m=round(sum(source_tolerance_m(m['dist']) for m in moves), 1)))
+    for road in per_road:
+        group = [by_step[s] for s in road['step_seqs'] if s in by_step]
+        rows.append(dict(road=road['road'], distance_raw=[m['dist'] for m in group], expected_m=road['expected_m'],
+                         matched_m=road['matched_m'], deviation_m=road['deviation_m'], step_seqs=road['step_seqs'],
+                         tolerance_m=sum(source_tolerance_m(m['dist']) for m in group)))
     return [r for r in rows if abs(r['deviation_m']) > r['tolerance_m']]
 
 
@@ -209,7 +206,10 @@ def check_run(roads, data, inputs):
         if book and all(d is not None for d in book):
             res['route_book_m'] = round(sum(book), 1)
             # Every road of every segment, against the precision the route book prints it with.
-            beyond = distance_findings(inp['moves'], seg.get('per_road'), seg['distance_m'])
+            if seg.get('per_road') is None:  # a repeated road the path cannot split: never passed on the total
+                found.append(dict(kind='DISTANCE_MISMATCH', incomplete=True, reason='per_road_not_split',
+                                  route_book_m=res['route_book_m'], map_m=seg['distance_m'], tolerance=TOLERANCE_RULE))
+            beyond = distance_findings(inp['moves'], seg.get('per_road') or [])
             if beyond:  # one difference per segment, fixed or accepted once with one basis
                 found.append(dict(kind='DISTANCE_MISMATCH', roads=beyond, route_book_m=res['route_book_m'],
                                   map_m=seg['distance_m'], tolerance=TOLERANCE_RULE))

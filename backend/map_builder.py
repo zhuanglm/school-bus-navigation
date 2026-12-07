@@ -347,13 +347,28 @@ class RoadMap:
 
     @staticmethod
     def per_road_distances(groups,edges):
-        """Route-book distance per road against the matched path, with the junction tolerance max(15 m, 8%)."""
-        actual=collections.defaultdict(float)
-        for a,b,dist,name,coords in edges:actual[name]+=dist
+        """Route-book distance per road occurrence against the matched path, with the junction tolerance max(15 m, 8%).
+
+        Path edges come in route order, so consecutive edges of one road are one
+        occurrence. When those runs line up with the groups, each occurrence is
+        measured on its own (a road driven twice is two measurements). Otherwise
+        roads are summed by name, which is only meaningful when no road repeats;
+        a repeated road that cannot be split returns (None, None).
+        """
+        runs=[]
+        for a,b,dist,name,coords in edges:
+            if runs and runs[-1][0]==name:runs[-1][1]+=dist
+            else:runs.append([name,dist])
+        if [r[0] for r in runs]==[g['road'] for g in groups]:measured=[r[1] for r in runs]
+        elif len({g['road'] for g in groups})==len(groups):
+            actual=collections.defaultdict(float)
+            for a,b,dist,name,coords in edges:actual[name]+=dist
+            measured=[actual[g['road']] for g in groups]
+        else:return None,None
         evidence=[];warnings=[]
-        for group in groups:
-            group_expected=sum(m['dist_m'] for m in group['moves']);delta=actual[group['road']]-group_expected
-            evidence.append(dict(road=group['moves'][0]['road'],expected_m=round(group_expected,2),matched_m=round(actual[group['road']],2),deviation_m=round(delta,2),direction=group['moves'][0].get('dir'),step_seqs=[m.get('step_seq') for m in group['moves']]))
+        for group,matched in zip(groups,measured):
+            group_expected=sum(m['dist_m'] for m in group['moves']);delta=matched-group_expected
+            evidence.append(dict(road=group['moves'][0]['road'],expected_m=round(group_expected,2),matched_m=round(matched,2),deviation_m=round(delta,2),direction=group['moves'][0].get('dir'),step_seqs=[m.get('step_seq') for m in group['moves']]))
             if abs(delta)>max(15,group_expected*.08):warnings.append(evidence[-1])
         return evidence,warnings
 
@@ -661,10 +676,15 @@ class RoadMap:
                 line,distance,edges=self.path(a['node'],b['node'],allowed,moves=moves,incoming=incoming,include_edges=True)
                 if len(line)<2:raise ValueError('empty_path')
                 segment.update(status='road_order_candidate',coordinates=line,road_sequence=allowed,distance_m=round(distance,1),turns_verified=False)
-                # Same per-road evidence as the whole-approach school check (the recheck judges it); a revisited road cannot be split.
-                if len(set(allowed))==len(allowed) and all(m.get('dist_m') is not None for m in moves):
-                    groups=[dict(road=road,moves=[m for m in moves if self.road(m.get('road',''))==road]) for road in allowed]
+                # Same per-road evidence as the whole-approach school check (the recheck judges it), per occurrence in route order.
+                if all(m.get('dist_m') is not None for m in moves):
+                    groups=[]
+                    for move in moves:
+                        road=self.road(move.get('road',''))
+                        if not groups or groups[-1]['road']!=road:groups.append(dict(road=road,moves=[]))
+                        groups[-1]['moves'].append(move)
                     segment['per_road'],_=self.per_road_distances(groups,edges)
+                    if segment['per_road'] is None:segment['per_road_unsplit']=True
             except ValueError as error:segment['reason']=str(error)
         for stop in run['stops']:
             comparison=stop['map'].get('location_comparison')
