@@ -19,6 +19,26 @@ from .demo_pdf import demo_pdf
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# PRD 5.1.1 / ARCHITECTURE 5.8: three simplified body groups plus explicit unknown;
+# wheelchair is a separate yes/no/unknown setting, never a fourth body type.
+VEHICLE_BODY_GROUPS = ('MINIVAN', 'MINIBUS', 'BIG_YELLOW', 'UNKNOWN')
+WHEELCHAIR_VALUES = {'true': True, 'false': False, 'unknown': None}
+# Platform-maintained organisation list (PRD 2.1). Users pick from it; they
+# cannot create authorities or companies. Override with ORG_CONTEXT (JSON).
+DEFAULT_ORG_CONTEXT = {
+    'authorities': [{'code': 'OSTA', 'name': 'Ottawa Student Transportation Authority'}],
+    'operators': [{'code': 'VOYAGO', 'name': 'Voyago', 'aliases': ['VOYAGO'], 'authorities': ['OSTA']}],
+}
+
+
+def operator_check(pdf_operator, operator):
+    """Standard name plus maintained aliases only; no fuzzy similarity (PRD 2.4)."""
+    raw = ' '.join((pdf_operator or '').upper().split())
+    if not raw:
+        return 'unrecognized'
+    names = {operator['name'].upper(), *(a.upper() for a in operator.get('aliases', []))}
+    return 'match' if raw in names else 'mismatch'
+
 
 def create_app(config=None):
     app = Flask(__name__, static_folder=None)
@@ -30,7 +50,8 @@ def create_app(config=None):
                       SECRET_KEY=os.environ.get('SESSION_SECRET') or secrets.token_hex(32),
                       SESSION_COOKIE_NAME='school_nav_session', SESSION_COOKIE_SECURE=True,
                       SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
-                      PERMANENT_SESSION_LIFETIME=timedelta(days=30))
+                      PERMANENT_SESSION_LIFETIME=timedelta(days=30),
+                      ORG_CONTEXT=json.loads(os.environ['ORG_CONTEXT']) if os.environ.get('ORG_CONTEXT') else DEFAULT_ORG_CONTEXT)
     if config:
         app.config.update(config)
     sample = demo_pdf()
@@ -110,12 +131,27 @@ def create_app(config=None):
         return jsonify(status='ok', mode='real_pdf' if app.config['REAL_UPLOADS'] else 'synthetic_only',
                        real_uploads_enabled=app.config['REAL_UPLOADS'])
 
+    @app.get('/api/context')
+    def context():
+        return jsonify(dict(app.config['ORG_CONTEXT'], vehicle_body_groups=list(VEHICLE_BODY_GROUPS)))
+
+    def selected_org(form):
+        org = app.config['ORG_CONTEXT']
+        authority = next((a for a in org['authorities'] if a['code'] == form.get('authority')), None)
+        operator = next((o for o in org['operators'] if o['code'] == form.get('operator')), None)
+        if not authority or not operator or authority['code'] not in operator.get('authorities', []):
+            return None
+        return authority, operator
+
     @app.get('/api/demo.pdf')
     def demo():
+        # Synthetic sample is a development aid only; real-upload mode has no download.
+        if app.config['REAL_UPLOADS']:
+            return jsonify(error='not_found'), 404
         return send_file(BytesIO(sample), mimetype='application/pdf',
                          download_name='synthetic-voyago.pdf', as_attachment=True)
 
-    def process(job_id, content):
+    def process(job_id, content, preferences, org):
         with lock:
             jobs[job_id]['status'] = 'parsing'
         try:
@@ -134,6 +170,21 @@ def create_app(config=None):
             result = dict(status='failed', error='parse_timeout')
         except Exception:
             result = dict(status='failed', error='parse_failed')
+        if result.get('status') != 'failed':
+            authority, operator = org
+            check = operator_check((result.get('header') or {}).get('operator'), operator)
+            if check == 'mismatch':
+                # Explicitly another company's route book: reject, keep no content.
+                result = dict(status='failed', error='operator_mismatch')
+            else:
+                result['upload_context'] = dict(authority=authority, operator=dict(code=operator['code'], name=operator['name']),
+                                                operator_check=check)
+                # User choices are upload preferences, not PDF facts; each Run gets them as an editable default.
+                result['upload_preferences'] = preferences
+                for run in result.get('runs', []):
+                    run['vehicle'] = dict(body_group=preferences['vehicle_body_group'],
+                                          wheelchair_accessible=preferences['wheelchair_accessible'],
+                                          source='upload_default', pdf_body_group=None)
         with lock:
             jobs[job_id].update(status=result['status'], result=result)
 
@@ -147,6 +198,16 @@ def create_app(config=None):
             return jsonify(error='file_too_large'), 413
         if not content.startswith(b'%PDF-'):
             return jsonify(error='pdf_required'), 415
+        org = selected_org(request.form)
+        if org is None:
+            return jsonify(error='organization_required'), 400
+        body_group = request.form.get('vehicle_body_group', '')
+        wheelchair = request.form.get('wheelchair_accessible', 'unknown')
+        if body_group not in VEHICLE_BODY_GROUPS:
+            return jsonify(error='vehicle_body_group_required'), 400
+        if wheelchair not in WHEELCHAIR_VALUES:
+            return jsonify(error='invalid_wheelchair'), 400
+        preferences = dict(vehicle_body_group=body_group, wheelchair_accessible=WHEELCHAIR_VALUES[wheelchair])
         if not app.config['REAL_UPLOADS'] and not hmac.compare_digest(hashlib.sha256(content).digest(), demo_hash):
             return jsonify(error='synthetic_only'), 403
         with lock:
@@ -160,7 +221,7 @@ def create_app(config=None):
                 return jsonify(error='queue_full'), 429
             job_id, token = secrets.token_urlsafe(24), secrets.token_urlsafe(32)
             jobs[job_id] = dict(created=now, token=token, status='queued')
-        executor.submit(process, job_id, content)
+        executor.submit(process, job_id, content, preferences, org)
         return jsonify(job_id=job_id, job_token=token, status='queued'), 202
 
     @app.get('/api/jobs/<job_id>')

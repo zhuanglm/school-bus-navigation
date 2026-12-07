@@ -6,6 +6,8 @@ from unittest.mock import patch
 from backend.app import create_app
 from backend.demo_pdf import demo_pdf
 
+FIELDS={'authority':'OSTA','operator':'VOYAGO','vehicle_body_group':'MINIBUS','wheelchair_accessible':'true'}
+
 
 class UploadTests(unittest.TestCase):
     def setUp(self):
@@ -15,8 +17,8 @@ class UploadTests(unittest.TestCase):
     def tearDown(self):
         self.app.extensions['parse_executor'].shutdown(wait=True)
 
-    def upload(self,content):
-        return self.client.post('/api/uploads',data={'file':(io.BytesIO(content),'sample.pdf')})
+    def upload(self,content,**fields):
+        return self.client.post('/api/uploads',data=dict(FIELDS,**fields,file=(io.BytesIO(content),'sample.pdf')))
 
     def wait(self,job):
         for _ in range(100):
@@ -43,6 +45,40 @@ class UploadTests(unittest.TestCase):
             self.assertTrue(run['checks']['ok'])
             self.assertEqual([s['step_seq'] for s in run['steps']],list(range(1,6)))
             self.assertEqual(run['steps'][2]['between_stops'],[1,2])
+            self.assertEqual(run['vehicle'],dict(body_group='MINIBUS',wheelchair_accessible=True,source='upload_default',pdf_body_group=None))
+        self.assertEqual(result['result']['upload_context']['authority']['code'],'OSTA')
+        self.assertEqual(result['result']['upload_context']['operator_check'],'match')
+
+    def test_vehicle_and_organization_are_validated_before_parsing(self):
+        with patch('backend.app.subprocess.run') as worker:
+            for fields,error in [({'vehicle_body_group':''},'vehicle_body_group_required'),
+                                 ({'vehicle_body_group':'WHEELCHAIR'},'vehicle_body_group_required'),
+                                 ({'wheelchair_accessible':'maybe'},'invalid_wheelchair'),
+                                 ({'authority':'XYZ'},'organization_required'),
+                                 ({'operator':'OTHER'},'organization_required')]:
+                response=self.upload(demo_pdf(),**fields)
+                self.assertEqual(response.status_code,400,fields)
+                self.assertEqual(response.get_json()['error'],error)
+            worker.assert_not_called()
+
+    def test_context_lists_platform_organizations(self):
+        data=self.client.get('/api/context').get_json()
+        self.assertEqual(data['authorities'][0]['code'],'OSTA')
+        self.assertEqual(data['vehicle_body_groups'],['MINIVAN','MINIBUS','BIG_YELLOW','UNKNOWN'])
+
+    def test_other_operator_route_book_is_rejected(self):
+        app=create_app({'TESTING':True,'ORG_CONTEXT':{'authorities':[{'code':'OSTA','name':'Ottawa Student Transportation Authority'}],
+                        'operators':[{'code':'OTHER','name':'Other Bus Co','aliases':[],'authorities':['OSTA']}]}})
+        client=app.test_client()
+        try:
+            job=client.post('/api/uploads',data=dict(FIELDS,operator='OTHER',file=(io.BytesIO(demo_pdf()),'x.pdf'))).get_json()
+            for _ in range(100):
+                data=client.get('/api/jobs/'+job['job_id'],headers={'X-Job-Token':job['job_token']}).get_json()
+                if data.get('result'):break
+                time.sleep(.05)
+            self.assertEqual(data['result'],{'status':'failed','error':'operator_mismatch'})
+        finally:
+            app.extensions['parse_executor'].shutdown(wait=True)
 
     def test_non_demo_pdf_rejected_before_parsing(self):
         with patch('backend.app.subprocess.run') as worker:
@@ -74,10 +110,11 @@ class UploadTests(unittest.TestCase):
             self.assertEqual(client.get('/api/health').status_code, 403)
             self.assertEqual(client.get('/api/health', headers={'X-Forwarded-Proto':'https'}).status_code, 401)
             self.assertTrue(client.get('/api/health', headers=headers).get_json()['real_uploads_enabled'])
+            self.assertEqual(client.get('/api/demo.pdf', headers=headers).status_code, 404)
             with patch('backend.app.subprocess.run') as worker:
                 worker.return_value.returncode = 0
                 worker.return_value.stdout = b'{"status":"failed","error":"unsupported_format"}'
-                response = client.post('/api/uploads', headers=headers, data={'file':(io.BytesIO(b'%PDF-non-demo'),'route.pdf')})
+                response = client.post('/api/uploads', headers=headers, data=dict(FIELDS,file=(io.BytesIO(b'%PDF-non-demo'),'route.pdf')))
                 self.assertEqual(response.status_code, 202)
         finally:
             app.extensions['parse_executor'].shutdown(wait=True)
@@ -104,7 +141,7 @@ class UploadTests(unittest.TestCase):
     def test_queue_limit(self):
         app=create_app({'TESTING':True,'MAX_JOBS':0})
         try:
-            self.assertEqual(app.test_client().post('/api/uploads',data={'file':(io.BytesIO(demo_pdf()),'x.pdf')}).status_code,429)
+            self.assertEqual(app.test_client().post('/api/uploads',data=dict(FIELDS,file=(io.BytesIO(demo_pdf()),'x.pdf'))).status_code,429)
         finally:
             app.extensions['parse_executor'].shutdown()
 
