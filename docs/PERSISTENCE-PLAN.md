@@ -2,6 +2,8 @@
 
 日期：2026-12-07。状态：技术方向通过，待分 PR 实现；不是已部署功能。本文归档用户粘贴方案的已确认结论，并纳入后续“不保存原 PDF、短期备份、按 Run 保存”的修订；已被覆盖的原件库／六个月月备设想不再保留为实施目标。详细业务规则以 [PRD V2.6](PRD.md)、[架构 V2.3](ARCHITECTURE.md) 为准。
 
+具体编码顺序、未完成工作、UI 移交和端到端验收统一见 [下一阶段编码交接](IMPLEMENTATION-HANDOFF.md)。
+
 ## 已确认的选择
 
 - SQLite + SQLAlchemy Core + Alembic。首版 `journal_mode=DELETE`、开启外键并配置写锁等待；当前发行版 WAL-reset 修复状态未证实前不开 WAL。以后按实测锁等待、写负载和部署方式重评 PostgreSQL，不按用户人数硬切换。
