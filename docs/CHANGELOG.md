@@ -1,3 +1,11 @@
+## 2026-12-07 — Make stop confirmation discoverable
+
+- Upload preview identifies saving the Run as the first step and opening the saved route as the next step; stop popups link to that entry.
+- Saved-route page explains selecting a stop, choosing its position and explicitly confirming it. Popup actions and stop-list choices take the user to the matching review form.
+- Confirmed stop markers are green and their popup shows a confirmed status; selecting a stop never confirms it automatically.
+- Manual coordinates and point-role changes are under an expandable advanced section. Whole-Run approval remains separate and retains its existing checks.
+- Existing map, login and upload checks pass; the synthetic browser walkthrough verified selection, confirmation, progress update and mobile form navigation. No real user stop was confirmed by the agent.
+
 # 需求变更记录
 
 ## 距离分级（持久化 PR 4）· 2026-12-07

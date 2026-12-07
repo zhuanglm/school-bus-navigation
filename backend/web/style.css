@@ -38,3 +38,5 @@ main,.workspace,.upload,.route-map,.map-frame{min-width:0;max-width:100%}.worksp
 .review-panel button{color:#193444;background:#edf3f6;width:auto;margin:0;display:inline-flex;align-items:center}.review-panel .secondary{background:#fff;color:#193444}.review-actions .primary{background:#007a80;color:#fff}.review-panel .text-button{background:none;color:#2f5f70}
 .vehicle-panel form{flex-direction:row;align-items:flex-end;padding:0;border:0;background:none}.vehicle-panel label{display:flex;flex-direction:column;gap:4px}
 .stale-road{stroke:#9aa7ad!important;stroke-dasharray:6 5;opacity:.8}
+
+.stop-marker.confirmed-stop circle{fill:#267344;stroke:#fff;stroke-dasharray:none}.review-stop-action{display:block;width:100%;min-height:44px;margin:10px 0}.review-help p{line-height:1.7}.review-detail:focus{outline:3px solid #008c89;outline-offset:5px}.review-detail{scroll-margin-top:16px}

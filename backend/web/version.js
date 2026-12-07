@@ -5,6 +5,11 @@ const words={
  en:{back:'← Saved Runs',vehicle:'Vehicle',body:'Body type',UNKNOWN:'Unknown / to confirm',wheelchair:'Wheelchair',wc_no:'No',wc_yes:'Yes',wc_unknown:'Unknown',save_vehicle:'Save vehicle',saving:'Saving…',saved:r=>`Saved (revision ${r}). Route checks must run again.`,saved_same:r=>`Saved (revision ${r}).`,conflict:'This draft was changed elsewhere. The latest version was reloaded; please confirm again.',frozen:'This version is frozen and cannot be changed directly.',failed:'Save failed. Please try again.',loading:'Loading…',load_failed:'Could not load this Run.',not_found:'This Run was not found or you do not have access.',storage:'Saving is not enabled on this server yet.',footer:'A draft awaiting review or a frozen version stored on the server. Student details are decrypted per stop only when opened.',state:{DRAFT:'Draft · needs review',ACTIVE:'Active',PENDING_EFFECTIVE:'Not yet effective',SUPERSEDED:'Superseded',REVOKED:'Revoked',NEEDS_REVIEW:'Needs review'},summary:(n,a,b)=>`Version ${n} · ${a}/${b} points confirmed`,issues:'Open issues',issue:{MULTI_CANDIDATE:'Several candidate locations',UNLOCATED:'Not located yet',SOURCE_MISMATCH:'Route book and map disagree'},blocking:'Blocks approval',stop:'Stop'},
  fr:{back:'← Runs enregistrés',vehicle:'Véhicule',body:'Type de carrosserie',UNKNOWN:'Inconnu / à confirmer',wheelchair:'Fauteuil roulant',wc_no:'Non',wc_yes:'Oui',wc_unknown:'Inconnu',save_vehicle:'Enregistrer le véhicule',saving:'Enregistrement…',saved:r=>`Enregistré (révision ${r}). Les vérifications du trajet doivent être relancées.`,saved_same:r=>`Enregistré (révision ${r}).`,conflict:'Ce brouillon a été modifié ailleurs. La dernière version a été rechargée ; veuillez confirmer de nouveau.',frozen:'Cette version est figée et ne peut pas être modifiée directement.',failed:'Échec de l’enregistrement. Réessayez.',loading:'Chargement…',load_failed:'Impossible de charger ce Run.',not_found:'Run introuvable ou accès refusé.',storage:'L’enregistrement n’est pas encore activé sur ce serveur.',footer:'Brouillon à vérifier ou version figée enregistrée sur le serveur. Les données d’élèves sont déchiffrées arrêt par arrêt, à l’ouverture.',state:{DRAFT:'Brouillon · à vérifier',ACTIVE:'En vigueur',PENDING_EFFECTIVE:'Pas encore en vigueur',SUPERSEDED:'Remplacée',REVOKED:'Révoquée',NEEDS_REVIEW:'À revoir'},summary:(n,a,b)=>`Version ${n} · ${a}/${b} points confirmés`,issues:'Problèmes ouverts',issue:{MULTI_CANDIDATE:'Plusieurs emplacements possibles',UNLOCATED:'Pas encore localisé',SOURCE_MISMATCH:'Le document et la carte divergent'},blocking:'Bloque l’approbation',stop:'Arrêt'}
 };
+const reviewHelp={
+ zh:{title:'确认站点位置',steps:['① 点击地图上的站点，或下方站点列表。','② 在“候选位置”中选中正确的位置；需要调整时再点地图放置。','③ 点击“确认并保存此点”。系统保存后自动重新检查路线。'],note:'绿色站点表示已确认；其他站点仍需确认，棕色是按路书推算的候选位置。全部点位确认、路线问题处理完成后，才能在“整条路线”中批准。',open:'去确认此站点',history:'查看此站点的确认记录'},
+ en:{title:'Confirm stop positions',steps:['1. Select a stop on the map or in the stop list.','2. Choose the correct candidate position; place a point on the map only if it needs adjusting.','3. Select “Confirm and save this point”. Route checks run after saving.'],note:'Green stops are confirmed; brown stops still need confirmation. Approve the whole route separately after confirming points and resolving issues.',open:'Review this stop position',history:'View this stop’s confirmation'},
+ fr:{title:'Confirmer les arrêts',steps:['1. Sélectionnez un arrêt sur la carte ou dans la liste.','2. Choisissez la bonne position proposée ; placez un point sur la carte seulement pour la corriger.','3. Cliquez sur « Confirmer et enregistrer ce point ». Le trajet sera revérifié.'],note:'Vert : confirmé. Brun : à confirmer. L’approbation du trajet complet est une étape distincte, après la confirmation des points et le traitement des problèmes.',open:'Vérifier la position de cet arrêt',history:'Voir la confirmation de cet arrêt'}
+};
 const $=s=>document.querySelector(s),w=()=>words[lang];
 const id=new URLSearchParams(location.search).get('id')||'';
 let lang='zh',view=null,idemKey=null,statusKey='loading';
@@ -18,6 +23,7 @@ function render(){
  const W=w();document.documentElement.lang=lang;for(const e of document.querySelectorAll('[data-i18n]'))if(typeof W[e.dataset.i18n]==='string')e.textContent=W[e.dataset.i18n];
  if(statusKey)setStatus(statusKey,$('#status').className==='error');
  if(!view)return;
+ const helpText=reviewHelp[lang];let help=$('#review-help');if(!help){help=node('section',undefined,'vehicle-panel review-help');help.id='review-help';$('#approval').before(help);}help.hidden=!view.version.editable;help.replaceChildren(node('h2',helpText.title),...helpText.steps.map(text=>node('p',text)),node('p',helpText.note,'hint'));
  const v=view.version;document.title=v.run;$('#title').textContent=`${v.run} · ${W.state[v.lifecycle_state]||v.lifecycle_state}`;
  $('#subtitle').textContent=`${view.header.route||v.main_route} · ${W.summary(v.version_no,v.points_confirmed,v.points_total)}`;
  $('#vehicle').hidden=!v.editable;$('#vehicle-body').value=v.body_group||'UNKNOWN';$('#wheelchair').value=v.wheelchair==null?'unknown':String(v.wheelchair);
@@ -26,6 +32,7 @@ function render(){
  for(const i of open){const s=stops.get(i.object_id),li=node('li',`${s?`${W.stop} ${s.seq} ${s.name} · `:''}${W.issue[i.kind]||i.kind}${i.blocking?` · ${W.blocking}`:''}`);list.append(li);}box.append(list);
  const run=Object.assign(view.run,{loadStudents});
  if(v.editable){
+  run.onReviewStop=goToStopReview;run.reviewStopLabel=stop=>stop.location_state==='CONFIRMED'?helpText.history:helpText.open;
   // Every candidate position is part of the map extent, so unlocated points can still be placed by hand.
   run.onStopSelect=stop=>{if(window.pointReview.state.selected!==stop.point_id){Object.assign(window.pointReview.state,{selected:stop.point_id,message:''});refreshReview();}};
   run.review=Object.assign(window.pointReview.marks(view,reviewCtx()),{locations:view.run.stops.flatMap(s=>s.candidates.map(c=>c.coordinates))});
@@ -66,7 +73,11 @@ function renderApproval(){
  const edit=node('button',A.edit);edit.type='button';edit.onclick=async()=>{const [res,data]=await approvalPost('revisions');if(res.ok)location.href=`version?id=${encodeURIComponent(data.version_id)}`;else{approvalMsg=A.failed;approvalError=true;renderApproval();}};
  box.append(node('p',A.edit_hint,'hint'),edit);
 }
-function reviewCtx(){return {lang,versionId:id,canPlace:!!mapSection?.canPlace,select(pid){Object.assign(window.pointReview.state,{selected:pid,message:''});refreshReview();},refresh:refreshReview,reload:fetchView,watchChecks};}
+function goToStopReview(stop){
+ Object.assign(window.pointReview.state,{selected:stop.point_id,message:''});refreshReview();
+ const detail=$('#review .review-detail');if(detail){detail.setAttribute('tabindex','-1');detail.scrollIntoView({behavior:'smooth',block:'start'});detail.focus({preventScroll:true});}
+}
+function reviewCtx(){return {lang,versionId:id,canPlace:!!mapSection?.canPlace,select(pid){const stop=view.run.stops.find(s=>s.point_id===pid);if(stop)goToStopReview(stop);},refresh:refreshReview,reload:fetchView,watchChecks};}
 function refreshReview(){
  if(!view?.version.editable)return;
  const ctx=reviewCtx();$('#review').replaceChildren(window.pointReview.render(view,ctx));

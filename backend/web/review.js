@@ -64,7 +64,7 @@ function renderReview(view,ctx){
   const prev=view.run.steps.slice(0,idx).reverse().find(st=>st.kind==='move'),next=view.run.steps.slice(idx+1).find(st=>st.kind==='move');
   if(prev)raw.append(reviewNode('p',`${W.before}: ${stepText(prev)}`,'hint'));if(next)raw.append(reviewNode('p',`${W.after}: ${stepText(next)}`,'hint'));
   box.append(raw);
-  const roleLabel=reviewNode('label',W.role),role=reviewNode('select');for(const r of ROLES){const o=new Option(W.roles[r],r);role.append(o);}role.value=edit.role;role.onchange=()=>{edit.role=role.value;ctx.refresh();};roleLabel.append(role);box.append(roleLabel);
+  const roleLabel=reviewNode('label',W.role),role=reviewNode('select');for(const r of ROLES){const o=new Option(W.roles[r],r);role.append(o);}role.value=edit.role;role.onchange=()=>{edit.role=role.value;ctx.refresh();};roleLabel.append(role);
   const group=reviewNode('fieldset',undefined,'review-candidates');group.append(reviewNode('legend',W.candidates));
   const latest=Math.max(0,...stop.candidates.map(c=>c.input_revision||0));
   for(const c of stop.candidates){const label=reviewNode('label',undefined,'review-candidate'),input=reviewNode('input');input.type='radio';input.name='candidate';input.checked=edit.candidate_id===c.id&&!edit.manual;input.onchange=()=>{edit.candidate_id=c.id;edit.manual=null;ctx.refresh();};
@@ -73,7 +73,7 @@ function renderReview(view,ctx){
   const manual=reviewNode('div',undefined,'review-manual');manual.append(reviewNode('strong',W.manual));
   if(ctx.canPlace){const place=reviewNode('button',review.placing?W.stop_place:W.place,'secondary');place.type='button';place.setAttribute('aria-pressed',String(review.placing));place.onclick=()=>{review.placing=!review.placing;ctx.refresh();};manual.append(place);if(review.placing)manual.append(reviewNode('p',W.placing,'hint'));}
   const lat=reviewNode('input'),lon=reviewNode('input');for(const [inp,label,i] of [[lat,W.lat,1],[lon,W.lon,0]]){inp.type='number';inp.step='0.000001';inp.setAttribute('aria-label',label);inp.placeholder=label;inp.value=edit.manual?edit.manual[i]:'';inp.onchange=()=>{const a=Number(lat.value),b=Number(lon.value);if(lat.value&&lon.value&&Number.isFinite(a)&&Number.isFinite(b)){edit.manual=[b,a];edit.candidate_id=null;ctx.refresh();}};manual.append(inp);}
-  group.append(manual);box.append(group);
+  const advanced=reviewNode('details',undefined,'review-advanced');advanced.append(reviewNode('summary',W.manual+' / '+W.role),roleLabel,manual);advanced.open=!!edit.advanced||review.placing;advanced.ontoggle=()=>{edit.advanced=advanced.open;};group.append(advanced);box.append(group);
   const basisLabel=reviewNode('label',W.basis),basis=reviewNode('textarea');basis.rows=2;basis.value=edit.basis;basis.placeholder=W.basis_hint;basis.oninput=()=>{edit.basis=basis.value;};basisLabel.append(basis);box.append(basisLabel);
   const actions=reviewNode('div',undefined,'review-actions');
   const save=reviewNode('button',W.save,'secondary'),confirm=reviewNode('button',W.confirm,'primary');save.type=confirm.type='button';
