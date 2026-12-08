@@ -18,7 +18,7 @@ from sqlalchemy import select
 
 from .db import new_id, utcnow
 from .db.schema import (authority_operators, location_library, point_candidates, point_decisions, trip_versions,
-                        trips, version_moves, version_points, version_stops)
+                        trips, version_moves, version_points, version_steps, version_stops)
 
 RULE = 'library-key-1'
 ORIGIN = 'location_library'
@@ -65,12 +65,19 @@ def _authority(conn, version_id):
 
 
 def _arrival_dir(conn, version_id, stop_seq):
-    """Direction of the move that reaches the stop; the first stop takes the direction it leaves in."""
-    rows = conn.execute(select(version_moves.c.direction, version_moves.c.prev_stop_seq,
-                               version_moves.c.next_stop_seq).where(version_moves.c.version_id == version_id)).all()
-    arriving = [r.direction for r in rows if r.next_stop_seq == stop_seq and r.direction]
-    leaving = [r.direction for r in rows if r.prev_stop_seq == stop_seq and r.direction]
-    return (arriving[-1:] or leaving[:1] or [None])[0]
+    """DIR of the last move before the stop in route order; the first stop takes the DIR it leaves in."""
+    rows = conn.execute(select(version_steps.c.kind, version_stops.c.stop_seq, version_moves.c.direction)
+                        .select_from(version_steps)
+                        .outerjoin(version_stops, version_stops.c.step_id == version_steps.c.id)
+                        .outerjoin(version_moves, version_moves.c.step_id == version_steps.c.id)
+                        .where(version_steps.c.version_id == version_id)
+                        .order_by(version_steps.c.step_seq)).all()
+    at = next((i for i, r in enumerate(rows) if r.kind == 'STOP' and r.stop_seq == stop_seq), None)
+    if at is None:
+        return None
+    before = [r.direction for r in rows[:at] if r.kind == 'MOVE' and r.direction]
+    after = [r.direction for r in rows[at + 1:] if r.kind == 'MOVE' and r.direction]
+    return (before[-1:] or after[:1] or [None])[0]
 
 
 def _stops(conn, version_id):
@@ -165,7 +172,7 @@ def apply(conn, version_id, now=None):
                 evidence_json=json.dumps(dict(origin=ORIGIN, entry_id=entry.id, match_key=key,
                                               source_version_id=entry.source_version_id,
                                               confirmed_at=entry.confirmed_at, approach_dir=entry.approach_dir,
-                                              same_direction=entry.approach_dir == arrival)),
+                                              same_direction=bool(arrival) and entry.approach_dir == arrival)),
                 inherited_decision_id=entry.decision_id, algorithm_version=RULE, input_revision=revision,
                 created_at=now))
             added = True

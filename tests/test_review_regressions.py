@@ -523,9 +523,12 @@ class LocalUpdateTest(RegressionCase, unittest.TestCase):
 class LocationLibraryTest(RegressionCase, unittest.TestCase):
     """Positions a person confirmed are offered first on other Runs; a person still confirms them there."""
 
-    def save_named(self, run_id, names, key):
+    def save_named(self, run_id, names, key, positions=None, heading='NE'):
         stops = [dict(seq=i + 1, name=n, raw=n, time='7:00 AM', students=[]) for i, n in enumerate(names)]
-        steps = [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')]
+        for s, p in zip(stops, positions or []):
+            if p:
+                s['map'] = dict(status='intersection_candidate', coordinates=p)
+        steps = [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', heading, 100), stop(2, 3, '')]
         run = dict(run=run_id, description='AM', steps=steps, stops=stops, checks=dict(ok=True))
         job = dict(owner='tester', sha256=key[0] * 64, size=1, result=dict(
             upload_context=dict(authority=dict(code='OSTA'), operator=dict(code='VOYAGO')),
@@ -556,7 +559,7 @@ class LocationLibraryTest(RegressionCase, unittest.TestCase):
         self.assertEqual([c for c in stops[1]['candidates'] if c['library']], [])  # different place: nothing
         self.drain()
         review = self.view()['run']['stops'][0]['review']
-        self.assertEqual((review['state'], review['auto']['reason']), ('NEEDS_REVIEW', 'location_library'))
+        self.assertEqual((review['state'], review['auto']['reason']), ('NEEDS_REVIEW', 'library_without_own_position'))
         self.assertNotEqual(self.view()['run']['stops'][0]['location_state'], 'CONFIRMED')  # never automatic
         decide_point(self.engine, 'tester', second, self.points[0], self.revision(), 'ok',
                      dict(action='CONFIRM', candidate_id=offered['id']))
@@ -564,6 +567,24 @@ class LocationLibraryTest(RegressionCase, unittest.TestCase):
         # Rebuilding is safe and offers nothing twice.
         self.assertEqual(build_location_library(self.engine)['points_offered'], 0)
         self.assertNotEqual(first, second)
+
+    def library_review(self, own, heading='NE'):
+        self.save_named('SYN.930', ['ST ISABEL SCHOOL ACC', '1030 OLD CARP RD'], 'a')
+        self.pin(0, A, 'c')
+        self.save_named('SYN.931', ['ST ISABEL SCHOOL ACC', '9 OTHER ST'], 'b', positions=[own, B], heading=heading)
+        self.drain()
+        stop1 = self.view()['run']['stops'][0]
+        return stop1['review']['state'], stop1['review']['auto']['reason'], stop1['location_state']
+
+    def test_library_position_agreeing_with_this_run_is_normal_without_a_click(self):
+        self.assertEqual(self.library_review(at_distance(A, 29.99, 90)), ('AUTO_NORMAL', 'library_agrees', 'HAS_CANDIDATES'))
+
+    def test_library_position_beyond_30_m_waits_for_a_person(self):
+        self.assertEqual(self.library_review(at_distance(A, 30.01, 90))[:2], ('NEEDS_REVIEW', 'library_offset'))
+
+    def test_library_position_from_another_direction_waits_for_a_person(self):
+        self.assertEqual(self.library_review(at_distance(A, 5, 90), heading='SW')[:2],
+                         ('NEEDS_REVIEW', 'library_direction_differs'))
 
     def test_reopening_retires_the_entry(self):
         from backend.location_library import apply

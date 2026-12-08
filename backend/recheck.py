@@ -45,7 +45,7 @@ ATTACH_M = 50          # a stop further than this from its route-book road is no
 # semantics) are separate checks and are never passed by this tolerance.
 # Printed precision of route-book distances is kept as source information only.
 TOLERANCE_M = 30.0
-POINT_RULE = 'point-30m-1'
+POINT_RULE = 'point-30m-2'  # 2: library positions agreeing with this Run are normal
 TOLERANCE_RULE = dict(rule='business_tolerance', tolerance_m=TOLERANCE_M)
 log = logging.getLogger(__name__)
 
@@ -108,7 +108,12 @@ def plan_candidates(cands):
     library = [c for c in cands if is_library(c)]
     if library:
         return library
-    plan = [c for c in cands if not c.reference_only]
+    return own_candidates(cands)
+
+
+def own_candidates(cands):
+    """This Run's own route-book / map candidates, ignoring library positions."""
+    plan = [c for c in cands if not c.reference_only and not is_library(c)]
     newer = [c for c in plan if json.loads(c.evidence_json or '{}').get('rederived')]
     if newer:
         latest = max(c.input_revision or 0 for c in newer)
@@ -141,9 +146,19 @@ def point_auto(point, cands, open_kinds=()):
         detail.update(confirmed_at=evidence.get('confirmed_at'), same_direction=evidence.get('same_direction'),
                       approach_dir=evidence.get('approach_dir'))
         if reference is not None:
-            detail.update(reference=[reference.lon, reference.lat],
-                          distance_m=meters([c.lon, c.lat], [reference.lon, reference.lat]))
-        return dict(detail, state='REVIEW', reason='location_library')
+            detail.update(reference_distance_m=meters([c.lon, c.lat], [reference.lon, reference.lat]))
+        # Normal without a click when this Run's own route-book / map position agrees: within 30 m
+        # (unrounded) and the bus arrives the same way as on the Run where a person confirmed it.
+        own = own_candidates(cands)
+        gaps = [meters([c.lon, c.lat], [o.lon, o.lat]) for o in own]
+        if gaps:
+            detail.update(own_position=[own[gaps.index(min(gaps))].lon, own[gaps.index(min(gaps))].lat],
+                          distance_m=min(gaps))
+        if gaps and min(gaps) <= TOLERANCE_M and evidence.get('same_direction'):
+            return dict(detail, state='NORMAL', reason='library_agrees')
+        why = 'library_without_own_position' if not gaps else \
+            'library_direction_differs' if not evidence.get('same_direction') else 'library_offset'
+        return dict(detail, state='REVIEW', reason=why)
     if reference is not None:
         d = meters([c.lon, c.lat], [reference.lon, reference.lat])
         detail.update(reference=[reference.lon, reference.lat], distance_m=d)
