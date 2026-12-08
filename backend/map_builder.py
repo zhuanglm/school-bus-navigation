@@ -368,7 +368,7 @@ class RoadMap:
         evidence=[];warnings=[]
         for group,matched in zip(groups,measured):
             group_expected=sum(m['dist_m'] for m in group['moves']);delta=matched-group_expected
-            evidence.append(dict(road=group['moves'][0]['road'],expected_m=round(group_expected,2),matched_m=round(matched,2),deviation_m=round(delta,2),direction=group['moves'][0].get('dir'),step_seqs=[m.get('step_seq') for m in group['moves']]))
+            evidence.append(dict(road=group['moves'][0]['road'],expected_m=round(group_expected,2),matched_m=round(matched,2),matched_exact_m=matched,deviation_m=round(delta,2),direction=group['moves'][0].get('dir'),step_seqs=[m.get('step_seq') for m in group['moves']]))
             if abs(delta)>max(15,group_expected*.08):warnings.append(evidence[-1])
         return evidence,warnings
 

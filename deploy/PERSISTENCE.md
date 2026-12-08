@@ -47,6 +47,7 @@ python3 deploy/install_release.py --source /tmp/school-nav-src --commit <sha> \
 | `python -m backend.manage rotate-keys N` | 新密钥 `field-key-vN` 放入 credstore 后，把全部密文重加密到 vN；只有这条路径能改冻结行的密文，并逐行核对明文不变、写审计 |
 | `python -m backend.manage verify-backup <set> <identity>` | 在私有临时目录解密并校验一个备份集，结束删除 |
 | `python -m backend.manage recheck-once` | 立即处理排队的重检任务后退出（worker 停止时排查用） |
+| `python -m backend.manage recheck-drafts` | 审核规则或地图变化后，为所有草稿重新排队自动检查；人工决定保留，冻结版本不变。迁移 `0002` 部署后执行一次 |
 | `python -m backend.manage import-runs <json> [Run ...]` | 从结构化解析结果（上传任务返回的 JSON，不是 PDF）按 Run 存为草稿；地图候选用 `MAP_DATA_DIR` 生成。文件只读一次、不入库，重复执行返回同一草稿 |
 
 ### 用结构化数据验证重检（不上传 PDF）

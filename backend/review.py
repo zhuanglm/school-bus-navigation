@@ -14,6 +14,7 @@ from .db import new_id, utcnow, write_tx
 from .db.schema import (POINT_ROLES, conflicts, manual_edits, point_candidates, point_decisions, processing_jobs,
                         trip_versions, version_points, version_segments, version_stops)
 from .store import ACCEPTABLE_KINDS, StoreError, _audit, _idem, _readable, _remember, request_hash, user_id
+from prototype.road_geometry import meters
 
 ACTIONS = ('SAVE_SELECTION', 'CONFIRM', 'REOPEN')
 # Conflicts about where a point is. A CONFIRM decision answers them; it never
@@ -138,13 +139,24 @@ def decide_point(engine, actor_login, version_id, point_id, expected_revision, i
                 raise StoreError('candidate_mismatch', 422)
         new_role = role or point.point_role
         lon, lat = (candidate.lon, candidate.lat) if candidate else manual if manual else (None, None)
-        # A written reason is required whenever the choice is not the plain, single, uncontested candidate.
-        plan = conn.execute(select(point_candidates.c.id).where(
-            point_candidates.c.point_id == point.id, point_candidates.c.reference_only.is_(False))).all()
-        needs_text = (action == 'REOPEN' or manual is not None or new_role != point.point_role
-                      or (candidate is not None and (candidate.reference_only or len(plan) > 1)))
+        # Written reasons only where a decision needs explaining (REVIEW-UX-CORRECTIONS section 4):
+        # a role / entrance-exit change, or a position more than 30 m from the route-book candidate or from
+        # the map reference. Choosing a listed candidate, a manual nudge within 30 m, or reopening does not.
+        from .recheck import TOLERANCE_M, plan_candidates  # local: recheck imports this module
+        everything = conn.execute(select(point_candidates).where(point_candidates.c.point_id == point.id)).all()
+        plan = plan_candidates(everything)
+        reference = next((c for c in everything if c.reference_only), None)
+        far = None
+        if action != 'REOPEN' and lon is not None:
+            nearest = [meters([lon, lat], [c.lon, c.lat]) for c in plan]
+            gaps = [min(nearest)] if nearest else []   # among several candidates, the chosen one is the plan
+            if reference is not None:
+                gaps.append(meters([lon, lat], [reference.lon, reference.lat]))
+            far = max(gaps) if gaps else None
+        needs_text = new_role != point.point_role or (far is not None and far > TOLERANCE_M)
         if needs_text and not _text(basis):
-            raise StoreError('basis_required', 422)
+            raise StoreError('basis_required', 422, reason='role_change' if new_role != point.point_role
+                             else 'beyond_tolerance', distance_m=far, tolerance_m=TOLERANCE_M)
         previous = dict(role=point.point_role, state=point.location_state, candidate_id=point.selected_candidate_id,
                         position=[point.selected_lon, point.selected_lat] if point.selected_lon is not None else None,
                         decision_id=point.current_decision_id)

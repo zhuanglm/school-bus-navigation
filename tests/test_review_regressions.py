@@ -10,7 +10,8 @@ from sqlalchemy import select
 
 from backend.approval import approve
 from backend.db import new_id, utcnow, write_tx
-from backend.db.schema import conflicts, point_candidates, version_dates, version_points, version_segments
+from backend.db.schema import (conflicts, point_candidates, point_decisions, version_dates, version_points,
+                               version_segments)
 from backend.map_builder import RoadMap
 from backend.recheck import run_once
 from backend.review import accept_conflict, decide_point
@@ -143,7 +144,7 @@ class PerRoadDistanceTest(RegressionCase, unittest.TestCase):
     def setUp(self):
         super().setUp()
         # Route book: 135 m on the public road (map: 100 m) and 50 m on the access road (map: 50 m).
-        # Total 185 m against 150 m stays inside max(50 m, 10%), so only the per-road check catches it.
+        # 35 m off on one road is beyond the 30 m tolerance; the access road matches.
         self.save(['FIRST', 'DEMO SCHOOL ACC'], [
             stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 135),
             move(3, 'Turn Left', 'DEMO SCHOOL ACC', 'NW', 50), stop(2, 4, '')])
@@ -156,11 +157,9 @@ class PerRoadDistanceTest(RegressionCase, unittest.TestCase):
         self.assertEqual(segment.check_state, 'CONFLICT')
         [issue] = [json.loads(c.detail_json) for c in self.open('DISTANCE_MISMATCH')]
         [road] = issue['roads']
-        self.assertEqual((road['road'], road['distance_raw'], road['tolerance_m']), ('EXAMPLE RD', ['135 m'], .5))
-        self.assertTrue(issue['tolerance']['provisional'])
+        self.assertEqual((road['road'], road['distance_raw'], road['tolerance_m']), ('EXAMPLE RD', ['135 m'], 30))
         self.assertEqual([(r['road'], r['expected_m'], round(r['matched_m'])) for r in issue['roads']],
                          [('EXAMPLE RD', 135, 100)])
-        self.assertFalse(issue['tolerance']['source_judged'])  # book vs map is not decided by the system
         with self.engine.connect() as conn:  # the confirmed school position stays where it was put
             school = conn.execute(select(version_points).where(version_points.c.id == self.points[1])).one()
         self.assertEqual([school.selected_lon, school.selected_lat], SCHOOL)
@@ -174,12 +173,12 @@ class PerRoadDistanceTest(RegressionCase, unittest.TestCase):
 
     def test_approval_waits_until_the_difference_is_accepted_with_a_basis(self):
         from backend.store import StoreError
-        self.accept([c for c in self.open() if c.kind != 'DISTANCE_MISMATCH'])
+        self.accept([c for c in self.open() if c.blocking and c.kind != 'DISTANCE_MISMATCH'])
         with self.assertRaises(StoreError) as refused:
             approve(self.engine, 'tester', self.version, self.revision(), 'k1', {})
         items = {i['code']: i['ok'] for i in refused.exception.extra['items']}
         self.assertFalse(items['no_blocking_issues'])
-        for c in self.open():
+        for c in [c for c in self.open() if c.blocking]:
             accept_conflict(self.engine, 'tester', self.version, c.id, self.revision(), 'x' + c.id,
                             dict(text='Checked on site: route-book distance includes the loop'))
         receipt = approve(self.engine, 'tester', self.version, self.revision(), 'k2', {})
@@ -233,44 +232,54 @@ class RepeatedRoadTest(RegressionCase, unittest.TestCase):
         self.assertEqual(RoadMap.per_road_distances(groups, edges), (None, None))
 
 
-class SourcePrecisionTest(RegressionCase, unittest.TestCase):
-    """Tolerance is the precision the route book prints, not a fixed margin and not the 30 m position rule."""
+def at_distance(start, metres, bearing):
+    """A point exactly `metres` from `start` as measured by the checks themselves."""
+    from prototype.road_geometry import meters
+    d = metres
+    for _ in range(5):
+        d *= metres / meters(start, offset(start, d, bearing))
+    while meters(start, offset(start, d, bearing)) > metres:  # never a hair over the boundary being tested
+        d *= 1 - 1e-12
+    return offset(start, d, bearing)
 
-    def test_tolerance_follows_printed_precision(self):
-        from backend.recheck import source_tolerance_m
-        self.assertEqual([source_tolerance_m(r) for r in ('0.1 km', '0.10 km', '1.25 km', '100 m', '120 m', '123 m')],
-                         [50, 5, 5, 50, 5, .5])
-        self.assertAlmostEqual(source_tolerance_m('904.36 m'), .005)  # kept, not rounded to 0.0
 
-    def run_with(self, raw):
-        self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100, raw),
+class ThirtyMetreRoadTest(RegressionCase, unittest.TestCase):
+    """One 30 m business tolerance per road occurrence, on unrounded values; printed precision plays no part."""
+
+    def run_with(self, book_m, raw=None):
+        from prototype.road_geometry import meters
+        actual = meters(A, B)
+        self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', actual - book_m, raw),
                                         stop(2, 3, '')])
         self.pin(0, A, 'a')
-        self.pin(1, offset(A, 140, 45), 'b')  # 140 m along the road
+        self.pin(1, B, 'b')
         self.drain()
         return self.segments()[0]
 
-    def test_centimetre_tolerance_is_reported_unrounded(self):
-        self.run_with('100.00 m')
-        [issue] = [json.loads(c.detail_json) for c in self.open('DISTANCE_MISMATCH')]
-        self.assertAlmostEqual(issue['roads'][0]['tolerance_m'], .005)
+    def test_boundaries_on_both_sides(self):
+        for delta, state in ((29.99, 'PASSED'), (30, 'PASSED'), (30.01, 'CONFLICT'),
+                             (-29.99, 'PASSED'), (-30, 'PASSED'), (-30.01, 'CONFLICT')):
+            with self.subTest(delta=delta):
+                self.tearDown(); self.setUp()
+                self.assertEqual(self.run_with(delta).check_state, state)
 
-    def test_difference_inside_rounding_does_not_block(self):
-        segment = self.run_with('0.1 km')  # 40 m off, printed to ±50 m
+    def test_centimetre_differences_need_nothing(self):
+        segment = self.run_with(.05, raw='904.36 m')  # printed to the centimetre, 5 cm off
         self.assertEqual(segment.check_state, 'PASSED')
         self.assertEqual(self.open('DISTANCE_MISMATCH'), [])
-        # Still recorded with both distances and the provisional tolerance, graded "within tolerance".
         [shown] = self.view()['run']['map']['segments']
-        self.assertEqual(shown['distance_state'], 'WITHIN_TOLERANCE')
-        [row] = shown['per_road']
-        self.assertEqual((row['expected_m'], row['tolerance_m'], row['tolerance_provisional'], row['status']),
-                         (100, 50, True, 'WITHIN_TOLERANCE'))
-        self.assertAlmostEqual(row['deviation_m'], 40, delta=1)
+        self.assertEqual(shown['distance_state'], 'NORMAL')
+        [row] = shown['per_road']  # still recorded, viewable in the details
+        self.assertEqual((row['status'], row['tolerance_m']), ('NORMAL', 30))
+        self.assertAlmostEqual(row['deviation_m'], .05, places=6)
 
-    def test_undeterminable_tolerance_is_never_passed(self):
-        self.assertEqual(self.run_with('about 100 m').check_state, 'CONFLICT')
+    def test_coarse_printing_does_not_widen_the_tolerance(self):
+        segment = self.run_with(40, raw='0.1 km')  # 0.1 km could be +-50 m by rounding; 40 m is still beyond 30
+        self.assertEqual(segment.check_state, 'CONFLICT')
         [issue] = [json.loads(c.detail_json) for c in self.open('DISTANCE_MISMATCH')]
-        self.assertEqual([(r['status'], r['tolerance_m']) for r in issue['roads']], [('UNDETERMINED', None)])
+        [road] = issue['roads']
+        self.assertEqual((road['road'], road['distance_raw'], road['tolerance_m']), ('EXAMPLE RD', ['0.1 km'], 30))
+        self.assertAlmostEqual(road['deviation_m'], 40, places=6)
 
     def test_missing_route_book_distance_is_never_passed(self):
         self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), dict(move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), dist_m=None),
@@ -282,13 +291,118 @@ class SourcePrecisionTest(RegressionCase, unittest.TestCase):
         [issue] = [json.loads(c.detail_json) for c in self.open('DISTANCE_MISMATCH')]
         self.assertEqual((issue['incomplete'], issue['reason']), (True, 'route_book_distance_missing'))
 
-    def test_difference_beyond_printed_precision_is_reported_per_road(self):
-        self.assertEqual(self.run_with('0.10 km').check_state, 'CONFLICT')  # same 40 m, printed to ±5 m
-        [issue] = [json.loads(c.detail_json) for c in self.open('DISTANCE_MISMATCH')]
-        [road] = issue['roads']
-        self.assertEqual((road['road'], road['distance_raw'], road['expected_m'], road['tolerance_m']),
-                         ('EXAMPLE RD', ['0.10 km'], 100, 5))
-        self.assertAlmostEqual(road['matched_m'], 140, delta=1)
+
+class Candidate:
+    def __init__(self, position, source='INTERSECTION', reference=False):
+        self.lon, self.lat = position
+        self.source_type, self.reference_only = source, reference
+        self.id, self.label, self.evidence_json, self.input_revision = 'c', '1', '{}', 1
+
+
+class ThirtyMetrePointTest(unittest.TestCase):
+    def test_position_boundaries(self):
+        from backend.recheck import point_auto
+        for metres, state in ((29.99, 'NORMAL'), (30, 'NORMAL'), (30.01, 'REVIEW')):
+            with self.subTest(metres=metres):
+                found = point_auto(None, [Candidate(A), Candidate(at_distance(A, metres, 90), 'MAP_REFERENCE', True)])
+                self.assertEqual(found['state'], state)
+                self.assertAlmostEqual(found['distance_m'], metres, places=6)
+
+    def test_no_reference_is_never_claimed_within_30_m(self):
+        from backend.recheck import point_auto
+        inferred = point_auto(None, [Candidate(A, 'ROUTE_BOOK_DISTANCE')])
+        self.assertEqual((inferred['state'], inferred['reason']), ('REVIEW', 'inferred_without_reference'))
+        self.assertNotIn('distance_m', inferred)
+        named = point_auto(None, [Candidate(A, 'INTERSECTION')])
+        self.assertEqual((named['state'], named['reason']), ('NORMAL', 'located_without_reference'))
+        self.assertNotIn('distance_m', named)
+        two = point_auto(None, [Candidate(A), Candidate(B)])
+        self.assertEqual((two['state'], two['reason']), ('REVIEW', 'multiple_candidates'))
+
+
+class ExceptionOnlyApprovalTest(RegressionCase, unittest.TestCase):
+    """Normal points and segments need no human confirmation; route errors still block whatever the distances."""
+
+    def save_located(self, steps, positions, references):
+        stops = [dict(seq=i + 1, name=f'STOP {i + 1}', raw=f'STOP {i + 1}', time='7:00 AM', students=[],
+                      map=dict(status='intersection_candidate', coordinates=p, reference_coordinates=r))
+                 for i, (p, r) in enumerate(zip(positions, references))]
+        run = dict(run='SYN.902', description='AM', steps=steps, stops=stops, checks=dict(ok=True))
+        job = dict(owner='tester', sha256='1' * 64, size=1, result=dict(
+            upload_context=dict(authority=dict(code='OSTA'), operator=dict(code='VOYAGO')),
+            header=dict(route='V99'), runs=[run], generated=[], schema_version='test'))
+        self.version = save_run(self.engine, self.cipher, 'tester', 'job2', 0, 'job2', dict(body_group='BIG_YELLOW'),
+                                job)['version_id']
+        self.points = [s['point_id'] for s in self.view()['run']['stops']]
+
+    def test_normal_run_is_approved_without_any_point_confirmation(self):
+        from prototype.road_geometry import meters
+        self.save_located([stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', meters(A, B) + 12), stop(2, 3, '')],
+                          [A, B], [at_distance(A, 20, 0), at_distance(B, 30, 180)])
+        self.drain()  # saving queued the automatic check
+        view = self.view()
+        self.assertEqual([s['review']['state'] for s in view['run']['stops']], ['AUTO_NORMAL', 'AUTO_NORMAL'])
+        self.assertEqual([s['location_state'] for s in view['run']['stops']], ['HAS_CANDIDATES'] * 2)  # not a CONFIRM
+        self.assertEqual(self.open(), [c for c in self.open() if not c.blocking])
+        receipt = approve(self.engine, 'tester', self.version, self.revision(), 'go', {})
+        self.assertEqual(receipt['lifecycle_state'], 'ACTIVE')
+        with self.engine.connect() as conn:
+            self.assertEqual(conn.execute(select(point_decisions)).all(), [])  # nobody was made to decide
+
+    def test_route_error_blocks_even_when_every_distance_is_close(self):
+        self.save_located([stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, ''),
+                           move(4, 'Continue', 'EXAMPLE RD', 'SW', 100), stop(3, 5, '')],
+                          [A, B, A], [A, B, A])
+        self.drain()
+        [route_error] = self.open('DISCONNECTED')
+        from backend.store import StoreError
+        with self.assertRaises(StoreError):
+            accept_conflict(self.engine, 'tester', self.version, route_error.id, self.revision(), 'r',
+                            dict(text='close enough'))
+        with self.assertRaises(StoreError) as refused:
+            approve(self.engine, 'tester', self.version, self.revision(), 'go', {})
+        items = {i['code']: i['ok'] for i in refused.exception.extra['items']}
+        self.assertFalse(items['no_blocking_issues'])
+
+    def test_beyond_30_m_position_shows_both_positions_and_needs_a_reason_to_confirm(self):
+        far = at_distance(B, 45, 180)
+        self.save_located([stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')],
+                          [A, B], [A, far])
+        self.drain()
+        second = self.view()['run']['stops'][1]['review']
+        self.assertEqual((second['state'], second['auto']['reason']), ('NEEDS_REVIEW', 'position_offset'))
+        self.assertEqual((second['auto']['position'], second['auto']['reference']), (B, far))
+        self.assertAlmostEqual(second['auto']['distance_m'], 45, places=6)
+        candidate = next(c['id'] for c in self.view()['run']['stops'][1]['candidates'] if not c['reference_only'])
+        from backend.store import StoreError
+        with self.assertRaises(StoreError) as refused:
+            decide_point(self.engine, 'tester', self.version, self.points[1], self.revision(), 'c1',
+                         dict(action='CONFIRM', candidate_id=candidate))
+        self.assertEqual(refused.exception.code, 'basis_required')
+        decide_point(self.engine, 'tester', self.version, self.points[1], self.revision(), 'c2',
+                     dict(action='CONFIRM', candidate_id=candidate, basis=dict(text='Curb checked on site')))
+        self.assertEqual(self.view()['run']['stops'][1]['review']['state'], 'CONFIRMED')
+
+    def test_old_drafts_are_rechecked_after_the_rule_change(self):
+        from backend.manage import queue_all_drafts
+        self.save_located([stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')],
+                          [A, B], [A, B])
+        self.drain()
+        with write_tx(self.engine) as conn:  # as a draft saved before automatic point checks existed
+            conn.execute(version_points.update().where(version_points.c.version_id == self.version)
+                         .values(auto_state=None, auto_input_hash=None))
+        self.assertEqual({s['review']['state'] for s in self.view()['run']['stops']}, {'NOT_CHECKED'})
+        self.assertEqual(queue_all_drafts(self.engine), 1)
+        self.drain()
+        self.assertEqual({s['review']['state'] for s in self.view()['run']['stops']}, {'AUTO_NORMAL'})
+
+    def test_confirming_a_normal_candidate_needs_no_text(self):
+        self.save_located([stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')],
+                          [A, B], [A, at_distance(B, 10, 0)])
+        candidate = next(c['id'] for c in self.view()['run']['stops'][1]['candidates'] if not c['reference_only'])
+        receipt = decide_point(self.engine, 'tester', self.version, self.points[1], self.revision(), 'c',
+                               dict(action='CONFIRM', candidate_id=candidate))
+        self.assertEqual(receipt['location_state'], 'CONFIRMED')
 
 
 class StructuredImportTest(RegressionCase, unittest.TestCase):
@@ -331,7 +445,7 @@ class RecordedDateTest(RegressionCase, unittest.TestCase):
         self.pin(0, A, 'a')
         self.pin(1, B, 'b')
         self.drain()
-        for c in self.open():
+        for c in [c for c in self.open() if c.blocking]:
             accept_conflict(self.engine, 'tester', self.version, c.id, self.revision(), 'x' + c.id,
                             dict(text='Reviewed in synthetic test'))
 

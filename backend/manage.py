@@ -9,6 +9,7 @@
   verify-backup SET IDENTITY   decrypt a set in a temp dir and verify it
   recheck-worker   run queued route rechecks until stopped (MAP_DATA_DIR = local road snapshot)
   recheck-once     run queued route rechecks once and exit
+  recheck-drafts   queue a recheck for every open draft (after a rule or map change)
   import-runs FILE [RUN ...]   save Runs from a structured parse-result JSON (no PDF) as drafts
 
 Configuration (environment, never committed):
@@ -86,6 +87,20 @@ def run_backup():
         backup.write_status(status, prune_ok=False, last_error='prune:' + str(exc)[:80])
         raise
     return dict(set_id=set_id, pruned=len(deleted), alembic_revision=manifest['alembic_revision'])
+
+
+def queue_all_drafts(engine):
+    """Re-run the automatic checks on every draft; human decisions are kept, frozen versions untouched."""
+    from sqlalchemy import select
+    from .db import write_tx
+    from .db.schema import trip_versions
+    from .review import queue_recheck
+    with write_tx(engine) as conn:
+        drafts = conn.execute(select(trip_versions.c.id, trip_versions.c.created_by, trip_versions.c.draft_revision)
+                              .where(trip_versions.c.content_state == 'DRAFT')).all()
+        for v in drafts:
+            queue_recheck(conn, v.created_by, v.id, v.draft_revision, 'rules_changed')
+    return len(drafts)
 
 
 def import_runs(engine, path, wanted, login=None, cipher=None):
@@ -170,6 +185,9 @@ def main(argv=None):
             pass
         print(json.dumps(backup.verify_restore(backup.make_target(kind, location), args[0], args[1],
                                                state_dir(), cipher)))
+        return 0
+    if cmd == 'recheck-drafts':
+        print(json.dumps(dict(queued=queue_all_drafts(engine))))
         return 0
     if cmd == 'import-runs':
         print(json.dumps(import_runs(engine, args[0], args[1:])))

@@ -138,8 +138,7 @@ class PointReviewTest(ReviewFixture, unittest.TestCase):
         point = self.points[0]
         cases = [dict(action='CONFIRM'),  # no position
                  dict(action='CONFIRM', manual_position=dict(longitude=200, latitude=1), basis=dict(text='x')),
-                 dict(action='CONFIRM', manual_position=dict(longitude=1, latitude=1)),  # manual needs a reason
-                 dict(action='REOPEN'),  # reopen needs a reason
+                 dict(action='CONFIRM', manual_position=dict(longitude=1, latitude=1), role='SCHOOL_STOP'),  # role change needs a reason
                  dict(action='CONFIRM', manual_position=dict(longitude=1, latitude=1), basis=dict(text='x'),
                       role='PARKING_LOT')]
         for i, body in enumerate(cases):

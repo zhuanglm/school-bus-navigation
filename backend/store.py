@@ -26,7 +26,8 @@ CANDIDATE_SOURCE = {'intersection_candidate': 'INTERSECTION', 'address_candidate
 
 
 # Conflicts that may be accepted with a written basis instead of being fixed (PRD 7.5).
-ACCEPTABLE_KINDS = ('DISTANCE_MISMATCH', 'CHECK_NOT_IMPLEMENTED', 'SOURCE_MISMATCH', 'U_TURN')
+# Checks not implemented yet are listed truthfully and never settled with text (REVIEW-UX-CORRECTIONS 2.1).
+ACCEPTABLE_KINDS = ('DISTANCE_MISMATCH', 'SOURCE_MISMATCH', 'U_TURN')
 
 
 class StoreError(Exception):
@@ -252,6 +253,8 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
                  .values(workspace_version_id=version, outcome='DRAFT'))
     _audit(conn, actor, 'DRAFT_SAVED', 'trip_version', version, version, operation, upload_run=run_row.id)
     draft = conn.execute(select(trip_versions).where(trip_versions.c.id == version)).first()
+    from .review import queue_recheck  # local: review depends on this module
+    queue_recheck(conn, actor, version, draft.draft_revision, 'saved')  # automatic checks start at once
     return _receipt(conn, draft, run_row, 'CREATED')
 
 
@@ -489,13 +492,38 @@ def _version_summary(conn, v):
                          .where(version_points.c.version_id == v.id)).scalar()
     confirmed = conn.execute(select(func.count()).select_from(version_points).where(
         version_points.c.version_id == v.id, version_points.c.location_state == 'CONFIRMED')).scalar()
+    from .recheck import run_hash  # local: recheck depends on this module
+    whole = run_hash(conn, v) if v.content_state == 'DRAFT' else None
+    automatic = conn.execute(select(func.count()).select_from(version_points).where(
+        version_points.c.version_id == v.id, version_points.c.location_state != 'CONFIRMED',
+        version_points.c.selected_lon.is_(None), version_points.c.auto_state == 'NORMAL',
+        version_points.c.auto_input_hash == whole)).scalar() if whole else 0
     open_blocking = conn.execute(select(func.count()).select_from(conflicts).where(
         conflicts.c.version_id == v.id, conflicts.c.state == 'OPEN', conflicts.c.blocking.is_(True))).scalar()
     return dict(version_id=v.id, version_no=v.version_no, content_state=v.content_state,
                 lifecycle_state=v.lifecycle_state, draft_revision=v.draft_revision,
                 body_group=v.body_group_confirmed, wheelchair=v.wheelchair_confirmed,
                 effective_from=v.effective_from, saved_at=v.saved_at or v.created_at,
-                points_total=total, points_confirmed=confirmed, open_blocking_issues=open_blocking)
+                points_total=total, points_confirmed=confirmed, points_automatic=automatic,
+                points_resolved=confirmed + automatic, open_blocking_issues=open_blocking)
+
+
+def _point_review(p, v, whole):
+    """What a point needs from a person, from the server's own records; automatic and human results stay apart."""
+    detail = json.loads(p.auto_detail_json) if p.auto_detail_json else None
+    current = p.auto_input_hash is not None and p.auto_input_hash == whole
+    if p.location_state == 'CONFIRMED':
+        state = 'CONFIRMED'                      # a person confirmed it
+    elif v.content_state != 'DRAFT':
+        state = 'AUTO_NORMAL' if p.auto_state == 'NORMAL' else 'NEEDS_REVIEW'
+    elif p.selected_lon is not None:
+        state = 'NEEDS_REVIEW'                   # a person started another choice: finish it
+    elif p.auto_state is None or not current:
+        state = 'NOT_CHECKED'                    # waiting for the automatic check of the current content
+    else:
+        state = {'NORMAL': 'AUTO_NORMAL'}.get(p.auto_state, 'NEEDS_REVIEW')
+    return dict(state=state, auto_state=p.auto_state, auto=detail, auto_current=current, auto_rule=p.auto_rule,
+                checked_at=p.auto_checked_at)
 
 
 def version_view(engine, actor_login, version_id):
@@ -522,10 +550,12 @@ def version_view(engine, actor_login, version_id):
                                                    if p.current_decision_id])))}
         counts = dict(conn.execute(select(version_students.c.stop_id, func.count()).where(
             version_students.c.version_id == v.id).group_by(version_students.c.stop_id)).all())
+        from .recheck import plan_candidates, run_hash  # local: recheck depends on this module
+        whole = run_hash(conn, v) if v.content_state == 'DRAFT' else None
         out_stops = []
         for s in stops:
             p = points.get(s.id)
-            plan = [c for c in cands.get(p.id, []) if not c.reference_only] if p else []
+            plan = plan_candidates(cands.get(p.id, [])) if p else []
             ref = next((c for c in cands.get(p.id, []) if c.reference_only), None) if p else None
             evidence = json.loads(plan[0].evidence_json) if plan else (json.loads(ref.evidence_json) if ref else {})
             location = dict(evidence)
@@ -549,7 +579,7 @@ def version_view(engine, actor_login, version_id):
                                                    input_revision=c.input_revision,
                                                    rederived=bool(json.loads(c.evidence_json or '{}').get('rederived')))
                                               for c in cands.get(p.id, [])] if p else [],
-                                  map=location))
+                                  review=_point_review(p, v, whole) if p else None, map=location))
         out_steps = []
         for st in steps:
             if st.kind == 'STOP':

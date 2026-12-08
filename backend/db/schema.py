@@ -324,6 +324,10 @@ version_points = Table(
     Column('location_state', Text, nullable=False, server_default='UNLOCATED'),
     fk('current_decision_id', 'point_decisions.id', nullable=True),
     Column('road_binding_json', Text), ts('updated_at'),
+    # Automatic check result (migration 0002): never a user decision.
+    Column('auto_state', Text), Column('auto_lon', Float), Column('auto_lat', Float),
+    Column('auto_detail_json', Text), Column('auto_rule', Text), Column('auto_input_hash', Text),
+    ts('auto_checked_at', nullable=True),
     enum_check('point_role', POINT_ROLES), enum_check('location_state', LOCATION_STATES),
     coord_pair('selected_lon', 'selected_lat', 'selected_coords'),
     CheckConstraint("location_state <> 'CONFIRMED' OR (selected_lon IS NOT NULL AND current_decision_id IS NOT NULL)",

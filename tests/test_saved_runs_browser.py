@@ -104,23 +104,22 @@ class SavedRunsBrowserTest(StorageCase, unittest.TestCase):
         self.node('point_review_browser.cjs', version)
 
     def test_whole_route_approval_edit_and_library(self):
-        from backend.review import accept_conflict, decide_point
-        from backend.db.schema import conflicts
+        from backend.review import decide_point
+        from backend.db.schema import point_candidates
         version, points = self.synthetic_review_version()
         engine = self.app.extensions['db']
-        revision = lambda: self.app.test_client().get(f'/api/versions/{version}').get_json()['version']['draft_revision']  # noqa: E731
-        for i, (point, metres) in enumerate(zip(points, (0, 100))):
-            decide_point(engine, 'tester', version, point, revision(), f'k{i}', dict(
-                action='CONFIRM', manual_position=dict(longitude=self.along(metres)[0], latitude=self.along(metres)[1]),
-                basis=dict(text='Checked on the synthetic road')))
-        for _ in range(100):
-            with engine.connect() as conn:
-                open_ = conn.execute(select(conflicts.c.id, conflicts.c.kind).where(
-                    conflicts.c.version_id == version, conflicts.c.state == 'OPEN')).all()
-            if any(c.kind == 'CHECK_NOT_IMPLEMENTED' for c in open_):
+        client = self.app.test_client()
+        revision = lambda: client.get(f'/api/versions/{version}').get_json()['version']['draft_revision']  # noqa: E731
+        # Only the stop with two candidates needs a person; the other is left to the automatic check.
+        with engine.connect() as conn:
+            chosen = conn.execute(select(point_candidates.c.id).where(point_candidates.c.point_id == points[1],
+                                                                      point_candidates.c.label == 'c100')).scalar()
+        decide_point(engine, 'tester', version, points[1], revision(), 'k1', dict(action='CONFIRM', candidate_id=chosen))
+        for _ in range(150):
+            view = client.get(f'/api/versions/{version}').get_json()
+            if [s['review']['state'] for s in view['run']['stops']] == ['AUTO_NORMAL', 'CONFIRMED'] and \
+                    client.get(f'/api/versions/{version}/approval').get_json().get('ready'):
                 break
             time.sleep(.1)
-        for c in open_:
-            accept_conflict(engine, 'tester', version, c.id, revision(), 'a' + c.id,
-                            dict(text='Reviewed on site; synthetic test'))
+        self.assertEqual([s['review']['state'] for s in view['run']['stops']], ['AUTO_NORMAL', 'CONFIRMED'])
         self.node('approval_browser.cjs', version)

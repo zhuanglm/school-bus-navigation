@@ -20,6 +20,7 @@ from .db.schema import (audit_log, authority_operators, conflicts, nav_ready_seg
                         vehicle_routing_profiles, version_dates, version_moves, version_points, version_schools,
                         version_segments, version_steps, version_stops, version_student_notes, version_students)
 from .store import StoreError, _audit, _conflict, _idem, _readable, _remember, canonical_hash, request_hash, user_id
+from prototype.road_geometry import meters
 
 
 def authority_today(conn, trip_id, now=None):
@@ -55,9 +56,15 @@ def gate(conn, actor, v):
     from .recheck import segment_inputs
     points = conn.execute(select(version_points).where(version_points.c.version_id == v.id)).all()
     decisions = {d.id: d for d in conn.execute(select(point_decisions).where(point_decisions.c.version_id == v.id))}
-    unconfirmed = [p.id for p in points if p.location_state != 'CONFIRMED' or p.current_decision_id not in decisions
-                   or decisions[p.current_decision_id].action != 'CONFIRM']
     inputs = segment_inputs(conn, v)
+    whole = next(iter(inputs.values()))['whole'] if inputs else None
+    # A position is acceptable when a person confirmed it, or the current automatic check found it normal
+    # and nobody has started a different choice. Automatic results are never counted as human decisions.
+    confirmed = [p.id for p in points if p.location_state == 'CONFIRMED' and p.current_decision_id in decisions
+                 and decisions[p.current_decision_id].action == 'CONFIRM']
+    automatic = [p.id for p in points if p.id not in confirmed and p.selected_lon is None
+                 and p.auto_state == 'NORMAL' and p.auto_input_hash is not None and p.auto_input_hash == whole]
+    unresolved = [p.id for p in points if p.id not in confirmed and p.id not in automatic]
     segments = conn.execute(select(version_segments).where(version_segments.c.version_id == v.id)).all()
     unchecked = [s.id for s in segments if s.check_state not in ('PASSED', 'CONFLICT')
                  or s.input_hash != inputs[s.id]['hash']]
@@ -67,8 +74,8 @@ def gate(conn, actor, v):
         processing_jobs.c.state.in_(('QUEUED', 'RUNNING')))).scalar()
     blocking = conn.execute(select(conflicts.c.id, conflicts.c.kind).where(
         conflicts.c.version_id == v.id, conflicts.c.state == 'OPEN', conflicts.c.blocking.is_(True))).all()
-    items = [dict(code='points_confirmed', ok=not unconfirmed and bool(points), count=len(unconfirmed),
-                  total=len(points)),
+    items = [dict(code='points_resolved', ok=not unresolved and bool(points), count=len(unresolved),
+                  total=len(points), automatic=len(automatic), confirmed=len(confirmed)),
              dict(code='segments_checked', ok=not unchecked and not failed_inputs and not running,
                   count=len(unchecked), running=running, total=len(segments)),
              dict(code='no_blocking_issues', ok=not blocking, count=len(blocking),
@@ -77,6 +84,12 @@ def gate(conn, actor, v):
     _, unclear = effective_dates(conn, v)
     # A date whose meaning is not confirmed must not let the version start now (PRD 7.5).
     items.append(dict(code='effective_date_confirmed', ok=not unclear, count=len(unclear)))
+    # Listed truthfully; not something a user can settle with text, and not a blocker.
+    pending = conn.execute(select(conflicts.c.detail_json).where(
+        conflicts.c.version_id == v.id, conflicts.c.kind == 'CHECK_NOT_IMPLEMENTED',
+        conflicts.c.state == 'OPEN')).first()
+    items.append(dict(code='not_yet_verified', ok=True, info=True, count=0,
+                      checks=json.loads(pending.detail_json).get('items', []) if pending else []))
     return items
 
 
@@ -111,7 +124,8 @@ def _content_hash(conn, v, snapshot, effective_from):
                                            .order_by(version_steps.c.step_seq))]
     points = [list(r) for r in conn.execute(select(version_points.c.step_seq, version_points.c.point_role,
                                                    version_points.c.selected_lon, version_points.c.selected_lat,
-                                                   version_points.c.current_decision_id)
+                                                   version_points.c.current_decision_id, version_points.c.auto_lon,
+                                                   version_points.c.auto_lat, version_points.c.auto_rule)
                                             .where(version_points.c.version_id == v.id)
                                             .order_by(version_points.c.step_seq))]
     segments = [list(r) for r in conn.execute(select(version_segments.c.step_from, version_segments.c.input_hash,
@@ -120,6 +134,15 @@ def _content_hash(conn, v, snapshot, effective_from):
                                               .order_by(version_segments.c.step_from))]
     return canonical_hash(dict(format=v.format_version, header=json.loads(v.header_json), stops=stops, moves=moves,
                                points=points, segments=segments, vehicle=snapshot, effective_from=effective_from))
+
+
+def _lon(p):
+    """Navigation position: the confirmed choice, else the automatic normal result the gate accepted."""
+    return p.selected_lon if p.location_state == 'CONFIRMED' else p.auto_lon
+
+
+def _lat(p):
+    return p.selected_lat if p.location_state == 'CONFIRMED' else p.auto_lat
 
 
 def _compile(conn, v):
@@ -138,8 +161,8 @@ def _compile(conn, v):
         conn.execute(nav_ready_segments.insert().values(
             id=new_id(), version_id=v.id, seq=seq, from_point_id=a.id, to_point_id=b.id,
             source_move_id=first.id if first else None, maneuver_action=first.action if first else None,
-            heading_dir=first.direction if first else None, from_lon=a.selected_lon, from_lat=a.selected_lat,
-            to_lon=b.selected_lon, to_lat=b.selected_lat, geometry_json=s.geometry_json))
+            heading_dir=first.direction if first else None, from_lon=_lon(a), from_lat=_lat(a),
+            to_lon=_lon(b), to_lat=_lat(b), geometry_json=s.geometry_json))
     return len(segments)
 
 
@@ -274,6 +297,8 @@ def create_revision(engine, cipher, actor_login, version_id, idem_key):
         else:
             receipt = dict(version_id=_copy(conn, cipher, actor, src), outcome='CREATED', draft_revision=1,
                            base_version_id=src.id)
+            from .review import queue_recheck
+            queue_recheck(conn, actor, receipt['version_id'], 1, 'revision_created')
             _audit(conn, actor, 'REVISION_DRAFT_CREATED', 'trip_version', receipt['version_id'],
                    receipt['version_id'], idem_key, base=src.id)
         _remember(conn, actor, 'revision', version_id, idem_key, req, receipt)
@@ -314,12 +339,15 @@ def _copy(conn, cipher, actor, src):
             id=points[p.id], version_id=vid, point_role=p.point_role, stop_id=stops.get(p.stop_id),
             move_id=moves.get(p.move_id), step_seq=p.step_seq, display_label=p.display_label,
             location_state='UNLOCATED', updated_at=now))
-        plan = 0
+        plan, copied = 0, []
         for c in conn.execute(select(point_candidates).where(point_candidates.c.point_id == p.id)):
             conn.execute(point_candidates.insert().values(dict(
                 c._mapping, id=new_id(), version_id=vid, point_id=points[p.id], input_revision=1, created_at=now)))
             plan += 0 if c.reference_only else 1
-        if p.selected_lon is not None:
+            if not c.reference_only:
+                copied.append([c.lon, c.lat])
+        # A confirmed position that is one of the copied candidates adds no second choice.
+        if p.selected_lon is not None and not any(meters([p.selected_lon, p.selected_lat], c) < 1 for c in copied):
             # The earlier confirmation is a sourced candidate here, never a confirmation.
             conn.execute(point_candidates.insert().values(
                 id=new_id(), version_id=vid, point_id=points[p.id], lon=p.selected_lon, lat=p.selected_lat,

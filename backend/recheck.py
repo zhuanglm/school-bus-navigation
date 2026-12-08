@@ -33,19 +33,18 @@ from .map_builder import distance_rounding_m
 from .store import canonical_hash
 from prototype.road_geometry import meters
 
-ALGORITHM = 'recheck-5'  # 2: per-road; 3: source precision; 4: per occurrence; 5: graded rows, nothing passed by default
+ALGORITHM = 'recheck-6'  # 6: exception-only review, one 30 m business tolerance
 STALE_RUNNING = timedelta(minutes=10)
 ATTACH_M = 50          # a stop further than this from its route-book road is not on that road
-# Route errors (missing road, wrong order, direction, turn, U-turn without basis)
-# fail on their own and are never softened by distance. When the route matches,
-# a length difference is recorded as "distance to be reviewed": route-book and
-# map distance with the difference, settled by a person with a recorded basis.
-# The system does not decide whether the book or the map is off and never moves
-# a stop. Differences within the printed precision are recorded as "within
-# tolerance" (not proven accurate) and do not block; that precision is
-# PROVISIONAL until Voyago's rule is checked, and a map-distance
-# allowance is to be set later from real samples. Never the 30 m position rule.
-TOLERANCE_RULE = dict(rule='route_book_precision', provisional=True, map_allowance=None, source_judged=False)
+# docs/REVIEW-UX-CORRECTIONS.md section 2: one business tolerance for map comparison.
+# |difference| <= 30 m (unrounded) is normal: no confirmation, no written basis.
+# Beyond it, or when no difference can be computed, a person handles it. Route
+# errors (missing road, order, DIR, turns, U-turn without basis, entrance
+# semantics) are separate checks and are never passed by this tolerance.
+# Printed precision of route-book distances is kept as source information only.
+TOLERANCE_M = 30.0
+POINT_RULE = 'point-30m-1'
+TOLERANCE_RULE = dict(rule='business_tolerance', tolerance_m=TOLERANCE_M)
 log = logging.getLogger(__name__)
 
 
@@ -81,8 +80,58 @@ def run_input(conn, v):
     seq_of = {s.id: s.stop_seq for s in stops.values()}
     by_seq = {seq_of[p.stop_id]: p for p in points if p.stop_id}
     pinned = {seq: [p.selected_lon, p.selected_lat] for seq, p in by_seq.items() if p.selected_lon is not None}
+    cands = {}
+    for c in conn.execute(select(point_candidates).where(point_candidates.c.version_id == v.id)
+                          .order_by(point_candidates.c.created_at, point_candidates.c.id)):
+        cands.setdefault(c.point_id, []).append(c)
+    # Without a human choice, a point with one current plan candidate is checked at that candidate.
+    planned = {}
+    for seq, p in by_seq.items():
+        plan = plan_candidates(cands.get(p.id, []))
+        if seq not in pinned and len(plan) == 1:
+            planned[seq] = [plan[0].lon, plan[0].lat]
     trip_run = conn.execute(select(trips.c.full_run).where(trips.c.id == v.trip_id)).scalar()
-    return dict(run=dict(run=trip_run, stops=run_stops, steps=steps), pinned=pinned, points=by_seq)
+    return dict(run=dict(run=trip_run, stops=run_stops, steps=steps), pinned=pinned, planned=planned,
+                points=by_seq, candidates=cands)
+
+
+def plan_candidates(cands):
+    """Current route-book candidates of a point; re-derived ones replace those they were derived again from."""
+    plan = [c for c in cands if not c.reference_only]
+    newer = [c for c in plan if json.loads(c.evidence_json or '{}').get('rederived')]
+    if newer:
+        latest = max(c.input_revision or 0 for c in newer)
+        plan = [c for c in newer if (c.input_revision or 0) == latest]
+    return plan
+
+
+def point_auto(point, cands, open_kinds=()):
+    """Automatic location result of one point. Never a user decision.
+
+    NORMAL: one current candidate and either an independent map reference within
+    30 m (distance unrounded) or a candidate located by name rather than inferred.
+    REVIEW: several candidates, offset > 30 m, an inferred candidate without any
+    reference, or an open point problem. UNAVAILABLE: nothing to compare.
+    """
+    plan = plan_candidates(cands)
+    reference = next((c for c in cands if c.reference_only), None)
+    if open_kinds:
+        return dict(state='REVIEW', reason='open_point_problem', kinds=sorted(open_kinds))
+    if not plan:
+        return dict(state='UNAVAILABLE', reason='no_candidate')
+    if len(plan) > 1:
+        return dict(state='REVIEW', reason='multiple_candidates',
+                    candidates=[dict(id=c.id, label=c.label, position=[c.lon, c.lat]) for c in plan])
+    c = plan[0]
+    detail = dict(candidate_id=c.id, source=c.source_type, position=[c.lon, c.lat], tolerance_m=TOLERANCE_M)
+    if reference is not None:
+        d = meters([c.lon, c.lat], [reference.lon, reference.lat])
+        detail.update(reference=[reference.lon, reference.lat], distance_m=d)
+        return dict(detail, state='NORMAL' if d <= TOLERANCE_M else 'REVIEW',
+                    reason='within_tolerance' if d <= TOLERANCE_M else 'position_offset')
+    if c.source_type == 'ROUTE_BOOK_DISTANCE':
+        return dict(detail, state='REVIEW', reason='inferred_without_reference')  # no comparison is claimed
+    return dict(detail, state='NORMAL', reason='located_without_reference')
 
 
 def segment_inputs(conn, v, network=None):
@@ -98,6 +147,7 @@ def segment_inputs(conn, v, network=None):
         vehicle_routing_profiles.c.body_group == v.body_group_confirmed)
         .order_by(vehicle_routing_profiles.c.version.desc())).scalar() or 'FORBID_PUBLIC_ROAD'
     whole = canonical_hash(dict(run=data['run'], pinned=sorted(data['pinned'].items()),
+                                planned=sorted(data['planned'].items()),
                                 roles=sorted((seq, p.point_role) for seq, p in data['points'].items()),
                                 body_group=v.body_group_confirmed, u_turn=policy, network=network,
                                 algorithm=ALGORITHM))
@@ -106,9 +156,15 @@ def segment_inputs(conn, v, network=None):
     for seg in conn.execute(select(version_segments).where(version_segments.c.version_id == v.id)):
         legs = [m for m in data['run']['steps'] if m['kind'] == 'move' and seg.step_from < m['step_seq'] < seg.step_to]
         out[seg.id] = dict(from_stop=seq_of_point.get(seg.from_point_id), to_stop=seq_of_point.get(seg.to_point_id),
-                           moves=legs, u_turn=policy, network=network,
+                           moves=legs, u_turn=policy, network=network, whole=whole,
                            hash=canonical_hash(dict(whole=whole, segment=[seg.from_point_id, seg.to_point_id])))
     return out
+
+
+def run_hash(conn, v, network=None):
+    """The whole-Run input hash that automatic point results are valid for."""
+    inputs = segment_inputs(conn, v, network)
+    return next(iter(inputs.values()))['whole'] if inputs else None
 
 
 def _pin(roads, pinned):
@@ -138,49 +194,37 @@ def _pin(roads, pinned):
     return original
 
 
-def source_tolerance_m(raw):
-    """How far a printed route-book distance may be from the true length by rounding alone.
-
-    Decimals use the validated half-of-last-digit rule (0.1 km -> 50 m,
-    0.10 km -> 5 m). Whole metres are not taken as exact to 1 m: until Voyago's
-    rule is checked, trailing zeros count as rounding (100 m -> 50 m,
-    120 m -> 5 m, 123 m -> 0.5 m). Provisional.
-    """
+def source_precision_m(raw):
+    """Half of the last printed digit of a route-book distance. Source information only, never a tolerance."""
     if not re.match(r'[\d.]+\s*(km|m)$', (raw or '').strip()):
-        return None  # tolerance cannot be determined from this text
-    match = re.match(r'(\d+)\s*m$', (raw or '').strip())
-    if match:
-        digits = match[1]
-        return .5 * 10 ** (len(digits) - len(digits.rstrip('0'))) if digits.strip('0') else .5
+        return None
     return distance_rounding_m(raw)
 
 
 def distance_rows(moves, per_road):
-    """Every road occurrence in route order, graded against the provisional printed-precision tolerance.
+    """Every road occurrence in route order with route-book length, map length and signed difference.
 
-    WITHIN_TOLERANCE: inside the provisional tolerance; recorded, not proven accurate.
-    REVIEW: beyond it; a person settles it with a recorded basis.
-    UNDETERMINED: no tolerance can be read from the route-book text; treated like REVIEW.
-    Tolerances keep full precision (904.36 m gives 0.005 m).
+    NORMAL when |map - route book| <= 30 m on unrounded values, REVIEW beyond it.
+    A total never offsets one road against another.
     """
     by_step = {m['step_seq']: m for m in moves}
     rows = []
     for road in per_road:
         group = [by_step[s] for s in road['step_seqs'] if s in by_step]
-        parts = [source_tolerance_m(m['dist']) for m in group]
-        tolerance = None if not group or any(p is None for p in parts) else sum(parts)
-        status = ('UNDETERMINED' if tolerance is None else
-                  'WITHIN_TOLERANCE' if abs(road['deviation_m']) <= tolerance else 'REVIEW')
-        rows.append(dict(road=road['road'], distance_raw=[m['dist'] for m in group], expected_m=road['expected_m'],
-                         matched_m=road['matched_m'], deviation_m=road['deviation_m'], step_seqs=road['step_seqs'],
-                         tolerance_m=tolerance, tolerance_provisional=True, status=status))
+        expected = sum(m['dist_m'] for m in group)
+        matched = road.get('matched_exact_m', road['matched_m'])
+        delta = matched - expected
+        rows.append(dict(road=road['road'], distance_raw=[m['dist'] for m in group], expected_m=expected,
+                         matched_m=matched, deviation_m=delta, step_seqs=road['step_seqs'],
+                         tolerance_m=TOLERANCE_M, source_precision_m=[source_precision_m(m['dist']) for m in group],
+                         status='NORMAL' if abs(delta) <= TOLERANCE_M else 'REVIEW'))
     return rows
 
 
 def check_run(roads, data, inputs):
     """Run the validated builder on the saved Run with the chosen positions, then read off each segment."""
     run = copy.deepcopy(data['run'])
-    pinned = data['pinned']
+    pinned = {**data['planned'], **data['pinned']}  # human choice first, else the single current candidate
     _pin(roads, pinned)
     try:
         roads.build(run)
@@ -225,8 +269,8 @@ def check_run(roads, data, inputs):
                               route_book_m=res['route_book_m'], map_m=seg['distance_m'], tolerance=TOLERANCE_RULE))
         else:
             res['per_road'] = distance_rows(inp['moves'], seg['per_road'])
-            pending = [r for r in res['per_road'] if r['status'] != 'WITHIN_TOLERANCE']
-            res['distance_state'] = 'REVIEW' if pending else 'WITHIN_TOLERANCE'
+            pending = [r for r in res['per_road'] if r['status'] != 'NORMAL']
+            res['distance_state'] = 'REVIEW' if pending else 'NORMAL'
             if pending:  # one item per segment, settled once with one basis
                 found.append(dict(kind='DISTANCE_MISMATCH', roads=pending, route_book_m=res['route_book_m'],
                                   map_m=seg['distance_m'], tolerance=TOLERANCE_RULE))
@@ -299,7 +343,7 @@ def _derive_dependents(roads, built, data, changed, candidates):
             if anchor is None or data['points'].get(anchor_seq) is None or \
                     data['points'][anchor_seq].id not in changed or 'node' not in anchor['map']:
                 continue
-            if seq in data['pinned']:
+            if seq in data['pinned'] or seq in data['planned']:
                 lo, hi = sorted((index[anchor_seq], index[seq]))
                 moves = [m for m in steps[lo + 1:hi] if m['kind'] == 'move']
                 backwards = index[seq] < index[anchor_seq]
@@ -317,6 +361,31 @@ def _derive_dependents(roads, built, data, changed, candidates):
     return out
 
 
+def _write_point_auto(conn, v, data, whole, now):
+    """Record the automatic location result of every point, separately from any human decision."""
+    # UNLOCATED / MULTI_CANDIDATE only restate the candidate count, which is judged here from the current
+    # candidates; other point problems (e.g. a changed anchor) keep the point with a person.
+    counted = {'UNLOCATED': lambda n: n == 0, 'MULTI_CANDIDATE': lambda n: n > 1}
+    open_kinds = {}
+    for c in conn.execute(select(conflicts.c.id, conflicts.c.object_id, conflicts.c.kind).where(
+            conflicts.c.version_id == v.id, conflicts.c.object_type == 'POINT', conflicts.c.state == 'OPEN')):
+        point = next((p for p in data['points'].values() if p.id == c.object_id), None)
+        if c.kind in counted and point is not None:
+            if not counted[c.kind](len(plan_candidates(data['candidates'].get(point.id, [])))):
+                conn.execute(conflicts.update().where(conflicts.c.id == c.id).values(
+                    state='SUPERSEDED', resolution='candidate_count_changed', resolved_at=now))
+            continue
+        open_kinds.setdefault(c.object_id, set()).add(c.kind)
+    current = {p.id: p for p in conn.execute(select(version_points).where(version_points.c.version_id == v.id))}
+    for point in data['points'].values():
+        auto = point_auto(current[point.id], data['candidates'].get(point.id, []), open_kinds.get(point.id, ()))
+        position = auto.get('position') if auto['state'] == 'NORMAL' else None
+        conn.execute(version_points.update().where(version_points.c.id == point.id).values(
+            auto_state=auto['state'], auto_lon=position[0] if position else None,
+            auto_lat=position[1] if position else None, auto_detail_json=json.dumps(auto),
+            auto_rule=f'{POINT_RULE}/{ALGORITHM}', auto_input_hash=whole, auto_checked_at=now))
+
+
 def run_once(engine, roads_factory, network=None):
     """Process one queued job. Returns the job id, or None when the queue is empty."""
     job = _claim(engine)
@@ -327,9 +396,8 @@ def run_once(engine, roads_factory, network=None):
         if v is not None:
             inputs = segment_inputs(conn, v, network)
             data = run_input(conn, v)
-            candidates = {}
-            for c in conn.execute(select(point_candidates).where(point_candidates.c.version_id == v.id)):
-                candidates.setdefault(c.point_id, []).append(c)
+            candidates = data['candidates']
+            whole = run_hash(conn, v, network)
     if v is None:
         with write_tx(engine) as conn:
             _supersede(conn, job)
@@ -374,15 +442,20 @@ def run_once(engine, roads_factory, network=None):
             if res.get('geometry'):
                 values['geometry_json'] = json.dumps(res['geometry'])
             conn.execute(version_segments.update().where(version_segments.c.id == sid).values(**values))
+        # Checks the system does not do yet are listed truthfully, not settled by a written basis.
+        conn.execute(conflicts.update().where(
+            conflicts.c.version_id == v.id, conflicts.c.kind == 'CHECK_NOT_IMPLEMENTED',
+            conflicts.c.state == 'OPEN', conflicts.c.blocking.is_(True)).values(blocking=False))
         if any(r['state'] in ('PASSED', 'CONFLICT') for r in results.values()) and not conn.execute(
                 select(conflicts.c.id).where(
                     conflicts.c.version_id == v.id, conflicts.c.kind == 'CHECK_NOT_IMPLEMENTED',
                     conflicts.c.state.in_(('OPEN', 'ACCEPTED_WITH_BASIS')))).first():
             conn.execute(conflicts.insert().values(
                 id=new_id(), version_id=v.id, object_type='VERSION', object_id=v.id, kind='CHECK_NOT_IMPLEMENTED',
-                blocking=True, detail_json=json.dumps(dict(items=['turn_restriction_relations',
-                                                                  'vehicle_dimensions'])),
+                blocking=False, detail_json=json.dumps(dict(items=['turn_restriction_relations',
+                                                                   'vehicle_dimensions'])),
                 input_revision=job.input_revision, created_at=now))
+        rederived_auto = False
         for point, seq, found in derived:
             known = [[c.lon, c.lat] for c in candidates.get(point.id, [])]
             for item in found:
@@ -395,6 +468,7 @@ def run_once(engine, roads_factory, network=None):
                     evidence_json=json.dumps(dict(anchor_stop=seq, backwards=item.get('backwards'),
                                                   evidence=item.get('evidence'), rederived=True)),
                     algorithm_version=ALGORITHM, input_revision=job.input_revision, created_at=now))
+                rederived_auto = rederived_auto or point.selected_lon is None
             if point.location_state == 'CONFIRMED' and point.selected_lon is not None:
                 near = [meters([point.selected_lon, point.selected_lat], c['coordinates']) for c in found]
                 conn.execute(conflicts.update().where(
@@ -408,6 +482,9 @@ def run_once(engine, roads_factory, network=None):
                         detail_json=json.dumps(dict(anchor_stop=seq, nearest_m=round(min(near), 1) if near else None,
                                                     acceptable=False)),
                         input_revision=job.input_revision, created_at=now))
+        _write_point_auto(conn, v, data, whole, now)
+        if rederived_auto:  # an unchosen point now sits at its re-derived candidate: check again at it
+            queue_recheck(conn, job.owner_id, v.id, v.draft_revision, 'rederived_candidates')
         states = [r['state'] for r in results.values()]
         state = 'FAILED' if 'FAILED' in states else 'CONFLICT' if 'CONFLICT' in states else 'SUCCEEDED'
         payload = json.loads(job.payload_json or '{}')

@@ -13,11 +13,14 @@ from test_point_review import ReviewFixture, along
 
 class ApprovalTest(ReviewFixture, unittest.TestCase):
     def ready(self):
-        """Confirm both points on the road, run the checks and accept the explicit 'not verified' item."""
+        """Confirm both points on the road and run the checks; 'not verified yet' is listed, not accepted."""
         self.place(self.points[0], 0, 'a')
         self.place(self.points[1], 100, 'b')
         self.drain()
         for c in self.open_conflicts():
+            if not c.blocking:
+                assert c.kind == 'CHECK_NOT_IMPLEMENTED', c.kind
+                continue
             assert c.kind in ('CHECK_NOT_IMPLEMENTED', 'SOURCE_MISMATCH'), c.kind
             ok = self.client.post(f'/api/versions/{self.version}/conflicts/{c.id}/accept',
                                   json=dict(basis=dict(text='Reviewed: turn restrictions checked on site')),
@@ -39,15 +42,17 @@ class ApprovalTest(ReviewFixture, unittest.TestCase):
         response = self.approve()
         self.assertEqual(response.status_code, 409)
         items = {i['code']: i for i in response.get_json()['items']}
-        self.assertFalse(items['points_confirmed']['ok'])
+        self.assertFalse(items['points_resolved']['ok'])
         self.assertFalse(items['segments_checked']['ok'])
         self.place(self.points[0], 0, 'a')
         self.place(self.points[1], 100, 'b')
         self.assertEqual(self.approve(key='k2').status_code, 409)  # checks still queued
         self.drain()
-        blocked = {i['code']: i for i in self.approve(key='k3').get_json()['items']}
-        self.assertEqual((blocked['points_confirmed']['ok'], blocked['segments_checked']['ok']), (True, True))
-        self.assertIn('CHECK_NOT_IMPLEMENTED', blocked['no_blocking_issues']['kinds'])
+        blocked = {i['code']: i for i in self.client.get(f'/api/versions/{self.version}/approval').get_json()['items']}
+        self.assertEqual((blocked['points_resolved']['ok'], blocked['segments_checked']['ok']), (True, True))
+        # Checks the system does not do yet are listed, not turned into text the user must write.
+        self.assertNotIn('CHECK_NOT_IMPLEMENTED', blocked['no_blocking_issues']['kinds'])
+        self.assertEqual(blocked['not_yet_verified']['checks'], ['turn_restriction_relations', 'vehicle_dimensions'])
         self.assertEqual(self.state().content_state, 'DRAFT')  # a refused approval leaves the draft intact
 
     def test_approval_freezes_compiles_and_retry_is_idempotent(self):
@@ -98,7 +103,9 @@ class ApprovalTest(ReviewFixture, unittest.TestCase):
 
     def test_pending_version_activates_only_explicitly_on_or_after_its_date(self):
         self.ready()
-        today = datetime.now(timezone.utc).date().isoformat()
+        from backend.approval import authority_today
+        with self.engine.connect() as conn:  # the authority's own date, not the UTC date
+            today = authority_today(conn, self.state().trip_id)[0].isoformat()
         yesterday = datetime.now(timezone.utc) - timedelta(days=2)
         receipt = approve(self.engine, 'tester', self.version, self.revision(), 'ap',
                           dict(effective_from=today), now=yesterday)
