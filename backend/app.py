@@ -18,7 +18,8 @@ from datetime import timedelta
 from .approval import activate, approval_status, approve, create_revision
 from .demo_pdf import demo_pdf
 from .review import accept_conflict, checks, decide_point, request_recheck
-from .store import StoreError, library, save_run, stop_students, update_vehicle, version_view
+from .store import StoreError, library, save_run, stop_student_summary, update_vehicle, version_view
+from .student_view import redact_result
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -277,7 +278,8 @@ def create_app(config=None):
                 return jsonify(error='not_found'),404
             if time.monotonic()-current['created']>app.config['JOB_TTL']:
                 return jsonify(error='expired'),410
-            return jsonify(status=current['status'], result=current.get('result'))
+            # Before display is authorised, the browser gets counts per stop, never student names (PRD 11).
+            return jsonify(status=current['status'], result=redact_result(current.get('result')))
 
     # --- Persistence: per-Run save, accessible Run library, saved versions ---
 
@@ -348,7 +350,7 @@ def create_app(config=None):
     @app.get('/api/versions/<version_id>/stops/<stop_id>/students')
     def saved_stop_students(version_id, stop_id):
         engine, cipher = storage()
-        response = jsonify(students=stop_students(engine, cipher, current_login(), version_id, stop_id))
+        response = jsonify(summary=stop_student_summary(engine, current_login(), version_id, stop_id))
         response.headers['Cache-Control'] = 'no-store'
         return response
 

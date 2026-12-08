@@ -19,8 +19,8 @@ class Element {
 }
 const context={window:{},document:{createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag)},requestAnimationFrame:fn=>frames.push(fn),ResizeObserver:class {constructor(callback){this.callback=callback;observers.push(this);}observe(){}disconnect(){}}};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../backend/web/map.js'),'utf8'),context);
-const student={name:'Example Student',school:'TEST',grade:'JK',flags:['met_at_bus'],notes:[]};
-const run={stops:[{seq:1,name:'Example Road AT Demo Road',time:'07:00',load:1,students:[student],map:{coordinates:[-76,45]}},{seq:2,name:'Example Road AT Test Road',time:'07:05',load:0,students:[],map:{coordinates:[-75.99,45.01]}}],map:{located_stops:2,total_stops:2,context:[],segments:[]}};
+const summary={total:1,met_at_bus:{JK:1,SK:0,OTHER:0}};  // the browser only ever gets counts
+const run={stops:[{seq:1,name:'Example Road AT Demo Road',time:'07:00',load:1,student_summary:summary,map:{coordinates:[-76,45]}},{seq:2,name:'Example Road AT Test Road',time:'07:05',load:0,students:[],map:{coordinates:[-75.99,45.01]}}],map:{located_stops:2,total_stops:2,context:[],segments:[]}};
 const section=context.window.routeMap(run,'zh');frames.forEach(fn=>fn());
 function descendants(root){return [root,...root.children.flatMap(descendants)];}
 const all=descendants(section),svg=all.find(n=>n.tag==='svg'),markers=all.filter(n=>n.attrs.class==='stop-marker'),controls=all.find(n=>n.className==='map-controls');
@@ -50,7 +50,7 @@ for(const size of [{width:375,height:400},{width:844,height:360}]){
  assert(Math.abs(after[0]-(before[0]-40*scale))<1e-8);assert(Math.abs(after[1]-(before[1]-20*scale))<1e-8);fixedMarkers();svg.onpointerup();
 }
 markers[0].onclick();const popup=all.find(n=>n.className==='map-popup');
-assert.equal(popup.hidden,false);assert(descendants(popup).some(n=>n.textContent==='Example Student'));
+assert.equal(popup.hidden,false);assert(descendants(popup).some(n=>/JK 1/.test(n.textContent||'')));
 console.log('PASS: wheel, buttons, reset, pan, portrait/landscape marker sizing and student popup');
 // Two fingers spread to zoom, then one remaining finger pans without a jump.
 viewport={width:375,height:440};controls.children[2].onclick();observers.forEach(o=>o.callback());
@@ -73,7 +73,7 @@ inferredNodes.find(n=>n.attrs.class==='stop-marker distance-inferred').onclick()
 const inferredPopup=inferredNodes.find(n=>n.className==='map-popup');
 assert(descendants(inferredPopup).some(n=>n.textContent==='按路书距离和走向推算 · 待人工确认'));
 assert(descendants(inferredPopup).some(n=>n.textContent==='Example Road · 404.14 m · SE'));
-console.log('PASS: inferred stop popup preserves student details and displays source distances/direction');
+console.log('PASS: inferred stop popup keeps the student counts and displays source distances/direction');
 
 run.stops[0].map.location_comparison={state:'positions_differ',reference_coordinates:[-76.001,45.001],route_book_coordinates:run.stops[0].map.coordinates,distance_m:143.6,policy:'route_book_is_plan_authority'};
 const comparison=context.window.routeMap(run,'zh'),comparisonNodes=descendants(comparison);

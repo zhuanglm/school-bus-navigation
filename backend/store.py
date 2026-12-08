@@ -11,6 +11,7 @@ import re
 from sqlalchemy import and_, func, or_, select
 
 from .db import new_id, utcnow, write_tx
+from .student_view import MET_AT_BUS, PATROL, summary as student_summary
 from .db.schema import (areas, audit_log, authority_operators, conflicts, idempotency_records, operators,
                         parse_results, point_candidates, point_decisions, processing_jobs, school_years, schools, source_files,
                         transport_authorities, trip_grants, trip_versions, trips, upload_runs, users,
@@ -410,8 +411,9 @@ def _write_student(conn, cipher, version, stop_id, seq, student, school_id):
     blob, kv = cipher.encrypt_json(payload, cipher.context('version_students', 'enc_payload', sid, version))
     conn.execute(version_students.insert().values(
         id=sid, version_id=version, stop_id=stop_id, seq=seq, enc_payload=blob, key_version=kv, school_id=school_id,
-        grade=student.get('grade'), curbside='*' in flags or 'curbside' in flags,
-        patrol='^' in flags or 'patrol' in flags))
+        # The parser writes met_at_bus / bus_patroller; '*' / '^' are the printed marks.
+        grade=student.get('grade'), curbside=any(f in MET_AT_BUS for f in flags),
+        patrol=any(f in PATROL for f in flags)))
     notes = student.get('notes') or []
     if notes:
         nid = new_id()
@@ -565,6 +567,7 @@ def version_view(engine, actor_login, version_id):
                      for d in conn.execute(select(point_decisions).where(
                          point_decisions.c.id.in_([p.current_decision_id for p in points.values()
                                                    if p.current_decision_id])))}
+        summaries = _stop_summaries(conn, v.id)
         counts = dict(conn.execute(select(version_students.c.stop_id, func.count()).where(
             version_students.c.version_id == v.id).group_by(version_students.c.stop_id)).all())
         from .recheck import plan_candidates, point_hashes  # local: recheck depends on this module
@@ -588,7 +591,9 @@ def version_view(engine, actor_login, version_id):
             out_stops.append(dict(seq=s.stop_seq, stop_id=s.id, point_id=p.id if p else None, time=s.planned_time_raw,
                                   raw=s.name_raw, name=s.base_name or s.name_raw, load=s.rider_count,
                                   crossing=s.crossing, page=s.source_page, students=None,
-                                  student_count=counts.get(s.id, 0), location_state=p.location_state if p else None,
+                                  student_count=counts.get(s.id, 0),
+                                  student_summary=summaries.get(s.id, student_summary([])),
+                                  location_state=p.location_state if p else None,
                                   role=p.point_role if p else None,
                                   selected_candidate_id=p.selected_candidate_id if p else None,
                                   decision=decisions.get(p.current_decision_id) if p else None,
@@ -650,7 +655,29 @@ def version_view(engine, actor_login, version_id):
                     issues=issues)
 
 
+def _stop_summaries(conn, version_id):
+    rows = conn.execute(select(version_students.c.stop_id, version_students.c.grade, version_students.c.curbside)
+                        .where(version_students.c.version_id == version_id)).all()
+    by_stop = {}
+    for r in rows:
+        by_stop.setdefault(r.stop_id, []).append((r.grade, r.curbside))
+    return {stop: student_summary(items) for stop, items in by_stop.items()}
+
+
+def stop_student_summary(engine, actor_login, version_id, stop_id):
+    """Counts for one stop: total and met-at-bus by grade. Nothing is decrypted; no name leaves the server."""
+    with engine.connect() as conn:
+        actor = user_id(conn, actor_login)
+        v = _readable(conn, actor, version_id)
+        stop = conn.execute(select(version_stops.c.id).where(version_stops.c.id == stop_id,
+                                                             version_stops.c.version_id == v.id)).first()
+        if not stop:
+            raise StoreError('not_found', 404)
+        return _stop_summaries(conn, v.id).get(stop_id, student_summary([]))
+
+
 def stop_students(engine, cipher, actor_login, version_id, stop_id):
+    """Not served to the browser until display of student names is authorised (PRD 11)."""
     """Authorise, then decrypt only this stop's students."""
     with engine.connect() as conn:
         actor = user_id(conn, actor_login)

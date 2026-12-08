@@ -1,13 +1,15 @@
 'use strict';
 // Source strings always use textContent. No remote geocoder or map tiles receive rider data.
-window.routeStudentCard=function(student,lang){
- const labels={zh:{school:'学校',grade:'年级',flags:'接送标记'},en:{school:'School',grade:'Grade',flags:'Pickup flags'},fr:{school:'École',grade:'Niveau',flags:'Indications'}}[lang]||{school:'School',grade:'Grade',flags:'Pickup flags'};
+// Before display of names is authorised the server sends counts only: total and met-at-bus by grade (PRD 11).
+window.routeStudentSummary=function(summary,lang){
+ const L={zh:{total:n=>`学生 ${n} 人`,met:'需接车（Met at Bus）',other:'其他年级',none:'无需接车的 JK／SK 学生',names:'授权前不显示学生姓名'},en:{total:n=>`${n} students`,met:'Met at Bus',other:'other grades',none:'No JK/SK students to meet at the bus',names:'Student names are not shown before authorisation'},fr:{total:n=>`${n} élèves`,met:'À accueillir au bus',other:'autres niveaux',none:'Aucun élève JK/SK à accueillir',names:'Noms non affichés avant autorisation'}}[lang]||null;
+ const W=L||{total:n=>`${n} students`,met:'Met at Bus',other:'other grades',none:'No JK/SK students to meet at the bus',names:'Student names are not shown before authorisation'};
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
- const highlight=text=>{const span=node('span');for(const part of String(text).split(/(\b(?:JK|SK|Met\s+at\s+(?:the\s+)?Bus)\b)/gi)){if(!part)continue;span.append(node('span',part,/^(?:JK|SK|Met\s+at\s+(?:the\s+)?Bus)$/i.test(part)?'student-alert':undefined));}return span;};
- const box=node('div',undefined,'student-card');box.append(node('strong',student.name));
- const info=node('p',`${labels.school}: ${student.school||'—'} · ${labels.grade}: `);info.append(highlight(student.grade||'—'));box.append(info);
- if(student.flags?.length){const line=node('p',`${labels.flags}: `);student.flags.forEach((flag,index)=>{if(index)line.append(node('span',', '));const text=flag==='met_at_bus'?'* Met at Bus':flag==='bus_patroller'?'^ Bus Patroller':flag;line.append(node('span',text,flag==='met_at_bus'?'student-alert':undefined));});box.append(line);}
- for(const note of student.notes||[]){const line=node('p',undefined,'student-note');line.append(highlight(note));box.append(line);}
+ const s=summary||{total:0,met_at_bus:{JK:0,SK:0,OTHER:0}},m=s.met_at_bus||{};
+ const box=node('div',undefined,'student-summary');box.append(node('strong',W.total(s.total||0)));
+ const parts=[['JK',m.JK],['SK',m.SK]].filter(([,n])=>n).map(([g,n])=>`${g} ${n}`);if(m.OTHER)parts.push(`${W.other} ${m.OTHER}`);
+ box.append(node('p',parts.length?`${W.met}: ${parts.join(' · ')}`:W.none,parts.length?'student-alert':'hint'));
+ box.append(node('p',W.names,'hint'));
  return box;
 };
 window.routeMap=function(run,lang){
@@ -59,8 +61,7 @@ window.routeMap=function(run,lang){
      const evidence=stop.map.school_approach;popup.append(node('p',approachLabels.title,'inference-note'));
      for(const row of evidence.per_road)popup.append(node('p',`${row.road}: ${approachLabels.book} ${row.expected_m} m · ${approachLabels.map} ${row.matched_m} m · ${approachLabels.delta} ${row.deviation_m} m`));
    }
-   if(Array.isArray(stop.students)){if(!stop.students.length)popup.append(node('p',labels.none));
-   for(const student of stop.students)popup.append(window.routeStudentCard(student,lang));}else if(typeof run.loadStudents==='function'){const box=node('div',undefined,'student-slot');box.setAttribute('aria-busy','true');popup.append(box);Promise.resolve(run.loadStudents(stop)).then(list=>{box.removeAttribute('aria-busy');if(!list.length)box.append(node('p',labels.none));for(const student of list)box.append(window.routeStudentCard(student,lang));}).catch(()=>{box.removeAttribute('aria-busy');box.append(node('p',labels.none,'error'));});}
+   if(stop.student_summary)popup.append(window.routeStudentSummary(stop.student_summary,lang));
    if(!stop.map?.coordinates)popup.append(node('p',`${labels.reason}: ${reasonText(stop.map?.reason)}`,'error'));
  };
  const points=run.stops.filter(s=>s.map?.coordinates);const references=run.stops.filter(s=>s.map?.location_comparison?.reference_coordinates && needsNotice(s.map.location_comparison));const alternatives=run.stops.filter(s=>s.map?.location_comparison?.state==='route_book_ambiguous');const locations=[...points.map(s=>s.map.coordinates),...references.map(s=>s.map.location_comparison.reference_coordinates),...alternatives.flatMap(s=>s.map.location_comparison.route_book_candidates),...mapping.segments.flatMap(s=>s.partial_coordinates||[]),...(run.review?.locations||[])];

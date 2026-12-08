@@ -15,10 +15,6 @@ const id=new URLSearchParams(location.search).get('id')||'';
 let lang='zh',view=null,idemKey=null,statusKey='loading';
 function node(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
 function setStatus(key,error){statusKey=key;$('#status').textContent=key?w()[key]:'';$('#status').className=error?'error':'';}
-async function loadStudents(stop){
- const res=await fetch(`../api/versions/${encodeURIComponent(id)}/stops/${encodeURIComponent(stop.stop_id)}/students`,{cache:'no-store'});
- if(!res.ok)throw new Error('students');return (await res.json()).students;
-}
 function render(){
  const W=w();document.documentElement.lang=lang;for(const e of document.querySelectorAll('[data-i18n]'))if(typeof W[e.dataset.i18n]==='string')e.textContent=W[e.dataset.i18n];
  if(statusKey)setStatus(statusKey,$('#status').className==='error');
@@ -30,7 +26,7 @@ function render(){
  const open=view.issues.filter(i=>i.state==='OPEN'),stops=new Map(view.run.stops.map(s=>[s.point_id,s]));$('#issues').hidden=!open.length||v.editable;
  const box=$('#issues');box.replaceChildren(node('h2',`${W.issues} (${open.length})`));const list=node('ul');
  for(const i of open){const s=stops.get(i.object_id),li=node('li',`${s?`${W.stop} ${s.seq} ${s.name} · `:''}${W.issue[i.kind]||i.kind}${i.blocking?` · ${W.blocking}`:''}`);list.append(li);}box.append(list);
- const run=Object.assign(view.run,{loadStudents});
+ const run=view.run;  // student counts come with the view; no names are ever fetched
  if(v.editable){
   run.onReviewStop=goToStopReview;run.reviewStopLabel=stop=>stop.location_state==='CONFIRMED'?helpText.history:stop.review?.state==='NEEDS_REVIEW'?helpText.open:helpText.details;
   // Every candidate position is part of the map extent, so unlocated points can still be placed by hand.

@@ -23,7 +23,7 @@ function harness(fetcher){
  elements.form.elements={authority:elements.authority,operator:elements.operator,vehicle_body_group:elements['vehicle-body'],wheelchair_accessible:elements.wheelchair};
  elements.file.files=[{name:'synthetic.pdf',size:100}];elements['vehicle-body'].value='BIG_YELLOW';elements.wheelchair.value='false';
  class Form{constructor(){this.fields=new Map();}append(k,v){this.fields.set(k,v);}get(k){return this.fields.get(k);}}
- const sandbox={console,document:{createElement:tag=>new Element(tag),querySelector:s=>elements[s.slice(1)],querySelectorAll:()=>[],documentElement:{}},window:{routeMap:()=>new Element('map'),routeStudentCard:()=>new Element('student')},location:{href:''},fetch:fetcher,FormData:Form,setTimeout:fn=>queueMicrotask(fn)};
+ const sandbox={console,document:{createElement:tag=>new Element(tag),querySelector:s=>elements[s.slice(1)],querySelectorAll:()=>[],documentElement:{}},window:{routeMap:()=>new Element('map'),routeStudentSummary:()=>new Element('student')},location:{href:''},fetch:fetcher,FormData:Form,setTimeout:fn=>queueMicrotask(fn)};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../backend/web/app.js'),'utf8'),sandbox);
  return {elements,sandbox};
 }

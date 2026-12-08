@@ -129,8 +129,9 @@ class ApprovalTest(ReviewFixture, unittest.TestCase):
         self.assertTrue(all(s['location_state'] == 'HAS_CANDIDATES' for s in stops))  # never copied as confirmed
         self.assertTrue(any(c['source_type'] == 'INHERITED' for c in stops[0]['candidates']))
         # Students were re-encrypted for the new version and still decrypt there.
-        students = self.client.get(f"/api/versions/{draft['version_id']}/stops/{stops[0]['stop_id']}/students")
-        self.assertEqual(students.get_json()['students'][0]['name'], 'Example, Fictional')
+        from backend.store import stop_students  # server side only: names never reach the browser (PRD 11)
+        students = stop_students(self.engine, self.app.config['FIELD_CIPHER'], 'tester', draft['version_id'], stops[0]['stop_id'])
+        self.assertEqual(students[0]['name'], 'Example, Fictional')
         with self.engine.connect() as conn:
             blobs = conn.execute(select(version_students.c.enc_payload, version_students.c.version_id)).all()
         self.assertEqual(len({b.enc_payload for b in blobs}), len(blobs))

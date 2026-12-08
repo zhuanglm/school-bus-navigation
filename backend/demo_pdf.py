@@ -36,7 +36,7 @@ def demo_pdf():
         line('Time Action Description (Load)(Crossing) Dir Distance')
         row(start, 'Start', 'EXAMPLE RD', 'NE', '0 m')
         row(start, 'Stop 1', '1 EXAMPLE RD (1)', '', '0 m', True)
-        text('SYN:', 10); text('1', 85); text('Example, Fictional', 146)
+        text('SYN:', 10); text('JK', 85); text('Example, Fictional*', 146)
         y -= 15
         text('SYNTHETIC SAMPLE ONLY', 146)
         y -= 15
