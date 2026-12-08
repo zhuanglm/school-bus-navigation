@@ -34,7 +34,7 @@ function render(){
  if(v.editable){
   run.onReviewStop=goToStopReview;run.reviewStopLabel=stop=>stop.location_state==='CONFIRMED'?helpText.history:stop.review?.state==='NEEDS_REVIEW'?helpText.open:helpText.details;
   // Every candidate position is part of the map extent, so unlocated points can still be placed by hand.
-  run.onStopSelect=stop=>{if(window.pointReview.state.selected!==stop.point_id){Object.assign(window.pointReview.state,{selected:stop.point_id,message:''});refreshReview();}};
+  run.onStopSelect=stop=>{if(window.pointReview.state.busy)return;if(window.pointReview.state.selected!==stop.point_id){Object.assign(window.pointReview.state,{selected:stop.point_id,editing:null,edit:null,placing:false,message:''});refreshReview();}};
   run.review=Object.assign(window.pointReview.marks(view,reviewCtx()),{locations:view.run.stops.flatMap(s=>s.candidates.map(c=>c.coordinates))});
  }
  mapSection=window.routeMap(run,lang);$('#map').replaceChildren(mapSection);
@@ -74,10 +74,11 @@ function renderApproval(){
  box.append(node('p',A.edit_hint,'hint'),edit);
 }
 function goToStopReview(stop){
- Object.assign(window.pointReview.state,{selected:stop.point_id,message:''});refreshReview();
+ if(window.pointReview.state.busy)return;
+ if(window.pointReview.state.selected!==stop.point_id)Object.assign(window.pointReview.state,{selected:stop.point_id,editing:null,edit:null,placing:false,message:''});refreshReview();
  const detail=$('#review .review-detail');if(detail){detail.setAttribute('tabindex','-1');detail.scrollIntoView({behavior:'smooth',block:'start'});detail.focus({preventScroll:true});}
 }
-function reviewCtx(){return {lang,versionId:id,canPlace:!!mapSection?.canPlace,select(pid){const stop=view.run.stops.find(s=>s.point_id===pid);if(stop)goToStopReview(stop);},refresh:refreshReview,reload:fetchView,watchChecks};}
+function reviewCtx(){return {lang,versionId:id,canPlace:!!mapSection?.canPlace,select(pid){const stop=view.run.stops.find(s=>s.point_id===pid);if(stop)goToStopReview(stop);},refresh:refreshReview,reload:fetchView,watchChecks,finishPoint(){const pane=$('#review');pane.scrollTop=0;pane.scrollIntoView({behavior:'smooth',block:'start'});}};}
 function refreshReview(){
  if(!view?.version.editable)return;
  const ctx=reviewCtx(),pane=$('#review'),top=pane.scrollTop;pane.replaceChildren(window.pointReview.render(view,ctx));pane.scrollTop=top;  // a save never jumps the pane

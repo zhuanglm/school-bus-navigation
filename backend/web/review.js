@@ -43,7 +43,19 @@ Object.assign(reviewWords.fr,{pending_choice:'Position enregistrée mais pas enc
  dist_state:{NORMAL:'distances normales (≤30 m par rue)',REVIEW:'distance à vérifier',RECORDED:'écart de longueur enregistré (deux arrêts confirmés ; rien à confirmer)'},distances:'Distances par rue (document / carte / écart)',
  incomplete_why:{per_road_not_split:'rue parcourue deux fois, impossible à séparer',route_book_distance_missing:'distance manquante dans le document'},incomplete:'Vérification incomplète'});
 const ROLES=['STOP','TURN','SCHOOL_ENTRY','SCHOOL_EXIT','SCHOOL_STOP'];
-const review={selected:null,edit:null,placing:false,message:'',messageError:false,keys:{}};
+Object.assign(reviewWords.zh,{edit_stop:'编辑站点',cancel_edit:'取消编辑',close_detail:'关闭详情',confirmed_view:'此站点位置已确认。需要修改时，请先点击“编辑站点”。',normal_view:'此站点已自动核对正常，无需再次确认。需要修改时，请先点击“编辑站点”。',confirm_changes:'保存修改并确认',confirmed_done:'站点位置已确认，已退出确认界面。需要修改时可再次点开站点。',unchanged:'尚未修改，无需重复确认。'});
+Object.assign(reviewWords.en,{edit_stop:'Edit stop',cancel_edit:'Cancel editing',close_detail:'Close details',confirmed_view:'This stop is confirmed. Select “Edit stop” to make changes.',normal_view:'This stop is automatically normal and needs no confirmation. Select “Edit stop” to make changes.',confirm_changes:'Save changes and confirm',confirmed_done:'Stop confirmed. The confirmation form is closed; open the stop again to edit it.',unchanged:'No changes; no further confirmation is needed.'});
+Object.assign(reviewWords.fr,{edit_stop:'Modifier l’arrêt',cancel_edit:'Annuler la modification',close_detail:'Fermer les détails',confirmed_view:'Cet arrêt est confirmé. Cliquez sur « Modifier l’arrêt » pour le changer.',normal_view:'Cet arrêt est normal automatiquement et ne nécessite aucune confirmation. Cliquez sur « Modifier l’arrêt » pour le changer.',confirm_changes:'Enregistrer et confirmer les modifications',confirmed_done:'Arrêt confirmé. Le formulaire est fermé ; ouvrez de nouveau l’arrêt pour le modifier.',unchanged:'Aucune modification ; aucune nouvelle confirmation nécessaire.'});
+const review={selected:null,editing:null,busy:null,edit:null,placing:false,message:'',messageError:false,keys:{}};
+const resolvedPoint=stop=>stop.location_state==='CONFIRMED'||stop.review?.state==='AUTO_NORMAL';
+const viewingPoint=stop=>resolvedPoint(stop)&&review.editing!==stop.point_id;
+function pointChanged(stop,edit){
+ if(stop.location_state!=='CONFIRMED')return true;
+ if(edit.role!==stop.role||edit.basis.trim())return true;
+ if(edit.candidate_id&&edit.candidate_id!==stop.selected_candidate_id)return true;
+ const position=edit.manual||stop.candidates.find(c=>c.id===edit.candidate_id)?.coordinates;
+ return !!position&&(!stop.map?.coordinates||position.some((n,i)=>n!==stop.map.coordinates[i]));
+}
 function reviewNode(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
 function editFor(stop){
  // Local, unsaved choice for the selected point: starts from the server state.
@@ -54,26 +66,31 @@ function editFor(stop){
 }
 function reviewMarks(view,ctx){
  const stop=view.run.stops.find(s=>s.point_id===review.selected);if(!stop)return {marks:[],picking:false,onPick(){}};
+ if(viewingPoint(stop))return {marks:[],picking:false,onPick(){}};
  const edit=editFor(stop),marks=[];
  for(const c of stop.candidates)marks.push({coordinates:c.coordinates,label:c.reference_only?'ref':c.label||String(stop.seq),kind:c.reference_only?'reference':'candidate',selected:edit.candidate_id===c.id&&!edit.manual,title:c.label,onSelect(){edit.candidate_id=c.id;edit.manual=null;ctx.refresh();}});
  if(edit.manual)marks.push({coordinates:edit.manual,label:'✎',kind:'draft',selected:true,title:reviewWords[ctx.lang].manual});
  return {marks,picking:review.placing,locations:[],onPick(p){edit.manual=[Number(p[0].toFixed(7)),Number(p[1].toFixed(7))];edit.candidate_id=null;ctx.refresh();}};
 }
 async function reviewSave(view,ctx,stop,action){
+ if(review.busy||viewingPoint(stop))return;
  const W=reviewWords[ctx.lang],edit=editFor(stop),body={action,basis:{text:edit.basis}};
+ if(action!=='REOPEN'&&!pointChanged(stop,edit))return;
  if(action!=='REOPEN'){if(edit.manual)body.manual_position={longitude:edit.manual[0],latitude:edit.manual[1]};else if(edit.candidate_id)body.candidate_id=edit.candidate_id;}
  if(edit.role!==stop.role)body.role=edit.role;
  const signature=JSON.stringify(body);
  // Reuse the key only for a retry of the identical request.
  if(review.keys[stop.point_id]?.signature!==signature)review.keys[stop.point_id]={signature,key:crypto.randomUUID()};
- review.message=W.saving;review.messageError=null;ctx.refresh();
+ review.busy=stop.point_id;review.message=W.saving;review.messageError=null;ctx.refresh();
  try{const res=await fetch(`../api/versions/${encodeURIComponent(ctx.versionId)}/points/${encodeURIComponent(stop.point_id)}`,{method:'PATCH',headers:{'Content-Type':'application/json','If-Match':`"${view.version.draft_revision}"`,'Idempotency-Key':review.keys[stop.point_id].key},body:signature});
   const data=await res.json().catch(()=>({}));
   if(res.status===412){delete review.keys[stop.point_id];const keep=review.edit;await ctx.reload();review.edit=keep;review.message=W.conflict;review.messageError=true;ctx.refresh();return;}
   if(!res.ok){review.message=W.errors[data.error]||W.failed;review.messageError=true;if(res.status!==422)delete review.keys[stop.point_id];ctx.refresh();return;}
-  delete review.keys[stop.point_id];review.edit=null;review.placing=false;
-  await ctx.reload();review.message=data.recheck_job_id?W.saved(data.draft_revision):W.saved_plain(data.draft_revision);review.messageError=false;ctx.refresh();ctx.watchChecks();
+  delete review.keys[stop.point_id];review.edit=null;review.editing=null;review.placing=false;
+  if(action==='CONFIRM')review.selected=null;
+  await ctx.reload();review.message=action==='CONFIRM'?`${stop.seq}. ${stop.name} · ${W.confirmed_done}`:data.recheck_job_id?W.saved(data.draft_revision):W.saved_plain(data.draft_revision);review.messageError=false;ctx.refresh();if(action==='CONFIRM')ctx.finishPoint?.();ctx.watchChecks();
  }catch(error){review.message=W.failed;review.messageError=true;ctx.refresh();}
+ finally{review.busy=null;ctx.refresh();}
 }
 async function reviewPost(ctx,view,url,body){
  const res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','If-Match':`"${view.version.draft_revision}"`,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify(body||{})});
@@ -90,14 +107,14 @@ function renderReview(view,ctx){
  const atStop=!!review.selected&&stops.some(s=>s.point_id===review.selected);  // the outcome shows beside the buttons that caused it
  if(review.message&&!atStop)panel.append(message());
  // Stops that need a person come first; normal ones stay folded but can be opened.
- const pointButton=s=>{const b=reviewNode('button',`${s.seq}. ${s.name} · ${W.rstate[rs(s)]}${s.review?.updating?` · ${W.updating}…`:''}`,`review-point state-${rs(s).toLowerCase()}${review.selected===s.point_id?' active':''}`);b.type='button';b.setAttribute('aria-pressed',String(review.selected===s.point_id));b.onclick=()=>{ctx.select(s.point_id);};return b;};
+ const pointButton=s=>{const b=reviewNode('button',`${s.seq}. ${s.name} · ${W.rstate[rs(s)]}${s.review?.updating?` · ${W.updating}…`:''}`,`review-point state-${rs(s).toLowerCase()}${review.selected===s.point_id?' active':''}`);b.type='button';b.disabled=!!review.busy;b.setAttribute('aria-pressed',String(review.selected===s.point_id));b.onclick=()=>{ctx.select(s.point_id);};return b;};
  const list=reviewNode('div',undefined,'review-points');for(const s of needs)list.append(pointButton(s));panel.append(list);
  const normal=stops.filter(s=>!needs.includes(s));
  if(normal.length){const fold=reviewNode('details',undefined,'review-normal');fold.append(reviewNode('summary',W.normal_group(normal.length)));const inner=reviewNode('div',undefined,'review-points');for(const s of normal)inner.append(pointButton(s));fold.append(inner);fold.open=normal.some(s=>s.point_id===review.selected);panel.append(fold);}
  const stop=stops.find(s=>s.point_id===review.selected);
  if(!stop)panel.append(reviewNode('p',W.none_selected,'hint'));
  else{
-  const edit=editFor(stop),box=reviewNode('div',undefined,'review-detail');
+  const readonly=viewingPoint(stop),edit=readonly?null:editFor(stop),box=reviewNode('div',undefined,'review-detail');
   box.append(reviewNode('h3',`${stop.seq}. ${stop.name} · ${W.rstate[rs(stop)]}`));
   const auto=stop.review?.auto;if(stop.location_state==='PENDING_REVIEW')box.append(reviewNode('p',W.pending_choice,'review-why'));else if(auto&&W.why[auto.reason]&&stop.location_state!=='CONFIRMED')box.append(reviewNode('p',W.why[auto.reason](auto),rs(stop)==='AUTO_NORMAL'?'review-why ok':'review-why'));
   if(stop.decision)box.append(reviewNode('p',W.decision(W.actions[stop.decision.action]||stop.decision.action,new Date(stop.decision.decided_at).toLocaleString())+(stop.decision.basis?` · ${stop.decision.basis}`:''),'hint'));
@@ -106,8 +123,17 @@ function renderReview(view,ctx){
   const prev=view.run.steps.slice(0,idx).reverse().find(st=>st.kind==='move'),next=view.run.steps.slice(idx+1).find(st=>st.kind==='move');
   if(prev)raw.append(reviewNode('p',`${W.before}: ${stepText(prev)}`,'hint'));if(next)raw.append(reviewNode('p',`${W.after}: ${stepText(next)}`,'hint'));
   box.append(raw);
+  if(readonly){
+   box.append(reviewNode('p',stop.location_state==='CONFIRMED'?W.confirmed_view:W.normal_view,'review-readonly review-why ok'));
+   const actions=reviewNode('div',undefined,'review-actions'),editButton=reviewNode('button',W.edit_stop,'secondary'),close=reviewNode('button',W.close_detail,'text-button');editButton.type=close.type='button';
+   editButton.disabled=close.disabled=!!review.busy;
+   editButton.onclick=()=>{review.editing=stop.point_id;review.edit=null;review.message='';ctx.refresh();};
+   close.onclick=()=>{review.selected=null;review.editing=null;review.edit=null;review.placing=false;ctx.refresh();};actions.append(editButton,close);box.append(actions);
+   if(review.message)box.append(message());
+  }else{
   const roleLabel=reviewNode('label',W.role),role=reviewNode('select');for(const r of ROLES){const o=new Option(W.roles[r],r);role.append(o);}role.value=edit.role;role.onchange=()=>{edit.role=role.value;ctx.refresh();};roleLabel.append(role);
   const group=reviewNode('fieldset',undefined,'review-candidates');group.append(reviewNode('legend',W.candidates));
+  group.disabled=!!review.busy;
   const latest=Math.max(0,...stop.candidates.map(c=>c.input_revision||0));
   for(const c of stop.candidates){const label=reviewNode('label',undefined,'review-candidate'),input=reviewNode('input');input.type='radio';input.name='candidate';input.checked=edit.candidate_id===c.id&&!edit.manual;input.onchange=()=>{edit.candidate_id=c.id;edit.manual=null;ctx.refresh();};
    const tags=[c.reference_only?W.reference:'',c.rederived?W.rederived:'',(c.input_revision||0)<latest&&!c.reference_only?W.old:''].filter(Boolean).join(' · ');
@@ -116,12 +142,15 @@ function renderReview(view,ctx){
   if(ctx.canPlace){const place=reviewNode('button',review.placing?W.stop_place:W.place,'secondary');place.type='button';place.setAttribute('aria-pressed',String(review.placing));place.onclick=()=>{review.placing=!review.placing;ctx.refresh();};manual.append(place);if(review.placing)manual.append(reviewNode('p',W.placing,'hint'));}
   const lat=reviewNode('input'),lon=reviewNode('input');for(const [inp,label,i] of [[lat,W.lat,1],[lon,W.lon,0]]){inp.type='number';inp.step='0.000001';inp.setAttribute('aria-label',label);inp.placeholder=label;inp.value=edit.manual?edit.manual[i]:'';inp.onchange=()=>{const a=Number(lat.value),b=Number(lon.value);if(lat.value&&lon.value&&Number.isFinite(a)&&Number.isFinite(b)){edit.manual=[b,a];edit.candidate_id=null;ctx.refresh();}};manual.append(inp);}
   const advanced=reviewNode('details',undefined,'review-advanced');advanced.append(reviewNode('summary',W.manual+' / '+W.role),roleLabel,manual);advanced.open=!!edit.advanced||review.placing;advanced.ontoggle=()=>{edit.advanced=advanced.open;};group.append(advanced);box.append(group);
-  const basisLabel=reviewNode('label',`${W.basis}（${W.basis_hint}）`),basis=reviewNode('textarea');basis.rows=2;basis.value=edit.basis;basis.placeholder=W.basis_hint;basis.oninput=()=>{edit.basis=basis.value;};basisLabel.append(basis);box.append(basisLabel);
+  const basisLabel=reviewNode('label',`${W.basis}（${W.basis_hint}）`),basis=reviewNode('textarea');basis.disabled=!!review.busy;basis.rows=2;basis.value=edit.basis;basis.placeholder=W.basis_hint;basis.oninput=()=>{edit.basis=basis.value;save.disabled=confirm.disabled=!!review.busy||!pointChanged(stop,edit);const hint=box.querySelector('.review-unchanged');if(hint)hint.hidden=pointChanged(stop,edit);};basisLabel.append(basis);box.append(basisLabel);
   const actions=reviewNode('div',undefined,'review-actions');
-  const save=reviewNode('button',W.save,'secondary'),confirm=reviewNode('button',edit.manual?W.confirm_manual:W.confirm,'primary');save.type=confirm.type='button';
+  const save=reviewNode('button',W.save,'secondary'),confirm=reviewNode('button',stop.location_state==='CONFIRMED'?W.confirm_changes:edit.manual?W.confirm_manual:W.confirm,'primary');save.type=confirm.type='button';
+  save.disabled=confirm.disabled=!!review.busy||!pointChanged(stop,edit);
   save.onclick=()=>reviewSave(view,ctx,stop,'SAVE_SELECTION');confirm.onclick=()=>reviewSave(view,ctx,stop,'CONFIRM');actions.append(save,confirm);
-  if(stop.location_state==='CONFIRMED'){const reopen=reviewNode('button',W.reopen,'text-button');reopen.type='button';reopen.onclick=()=>reviewSave(view,ctx,stop,'REOPEN');actions.append(reopen);}
+  const cancel=reviewNode('button',W.cancel_edit,'text-button');cancel.type='button';cancel.disabled=!!review.busy;cancel.onclick=()=>{review.editing=null;review.edit=null;review.placing=false;review.message='';if(!resolvedPoint(stop))review.selected=null;ctx.refresh();};actions.append(cancel);
+  if(stop.location_state==='CONFIRMED'&&!pointChanged(stop,edit))box.append(reviewNode('p',W.unchanged,'hint review-unchanged'));
   box.append(actions);if(review.message)box.append(message());
+  }
   const mine=open.filter(i=>i.object_id===stop.point_id);if(mine.length){const ul=reviewNode('ul');for(const i of mine)ul.append(reviewNode('li',W.kinds[i.kind]||i.kind));box.append(ul);}
   panel.append(box);
  }
