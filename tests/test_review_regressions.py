@@ -149,7 +149,7 @@ class PerRoadDistanceTest(RegressionCase, unittest.TestCase):
             stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 135),
             move(3, 'Turn Left', 'DEMO SCHOOL ACC', 'NW', 50), stop(2, 4, '')])
         self.pin(0, A, 'a')
-        self.pin(1, SCHOOL, 'b')
+        self.pin(1, SCHOOL, 'b', action='SAVE_SELECTION')  # a confirmed pair only records the difference
         self.drain()
 
     def test_per_road_difference_is_a_blocking_distance_conflict(self):
@@ -171,16 +171,16 @@ class PerRoadDistanceTest(RegressionCase, unittest.TestCase):
             accept_conflict(self.engine, 'tester', self.version, c.id, self.revision(), 'x' + c.id,
                             dict(text='Checked on site: route-book distance includes the loop'))
 
-    def test_approval_waits_until_the_difference_is_accepted_with_a_basis(self):
+    def test_length_is_confirmed_in_one_click_then_approval_proceeds(self):
         from backend.store import StoreError
-        self.accept([c for c in self.open() if c.blocking and c.kind != 'DISTANCE_MISMATCH'])
         with self.assertRaises(StoreError) as refused:
             approve(self.engine, 'tester', self.version, self.revision(), 'k1', {})
         items = {i['code']: i['ok'] for i in refused.exception.extra['items']}
         self.assertFalse(items['no_blocking_issues'])
-        for c in [c for c in self.open() if c.blocking]:
-            accept_conflict(self.engine, 'tester', self.version, c.id, self.revision(), 'x' + c.id,
-                            dict(text='Checked on site: route-book distance includes the loop'))
+        for c in [c for c in self.open() if c.blocking and c.kind == 'DISTANCE_MISMATCH']:  # no note needed to confirm a length per the route book
+            accept_conflict(self.engine, 'tester', self.version, c.id, self.revision(), 'x' + c.id, {})
+        self.pin(1, SCHOOL, 'confirm')
+        self.drain()
         receipt = approve(self.engine, 'tester', self.version, self.revision(), 'k2', {})
         self.assertIn(receipt['lifecycle_state'], ('ACTIVE', 'PENDING_EFFECTIVE'))
 
@@ -206,7 +206,7 @@ class RepeatedRoadTest(RegressionCase, unittest.TestCase):
             stop(1, 1, ''), move(2, 'Continue', 'MAIN ST', 'E', 150), move(3, 'Turn Left', 'LOOP RD', 'N', 200),
             move(4, 'Turn Left', 'MAIN ST', 'E', 150), stop(2, 5, '')])
         self.pin(0, A, 'a')
-        self.pin(1, self.end, 'b')
+        self.pin(1, self.end, 'b', action='SAVE_SELECTION')
 
     def test_each_occurrence_is_checked_in_route_order(self):
         self.drain()
@@ -215,6 +215,18 @@ class RepeatedRoadTest(RegressionCase, unittest.TestCase):
         [issue] = [json.loads(c.detail_json) for c in self.open('DISTANCE_MISMATCH')]
         self.assertEqual([(r['road'], r['expected_m'], round(r['matched_m'])) for r in issue['roads']],
                          [('MAIN ST', 150, 100), ('LOOP RD', 200, 300), ('MAIN ST', 150, 100)])
+
+    def test_confirmed_ends_record_the_difference_without_another_confirmation(self):
+        self.pin(1, self.end, 'c')  # the person now confirms the second stop as well
+        self.drain()
+        [segment] = self.segments()
+        self.assertEqual(segment.check_state, 'PASSED')
+        self.assertEqual(self.open('DISTANCE_MISMATCH'), [])
+        edges = json.loads(segment.edges_json)
+        self.assertEqual(edges['distance_state'], 'RECORDED')
+        self.assertEqual([(r['road'], r['expected_m'], round(r['matched_m']), r['status']) for r in edges['per_road']],
+                         [('MAIN ST', 150, 100, 'RECORDED'), ('LOOP RD', 200, 300, 'RECORDED'),
+                          ('MAIN ST', 150, 100, 'RECORDED')])
 
     def test_occurrences_that_cannot_be_split_are_incomplete_not_passed(self):
         from unittest import mock
@@ -252,7 +264,7 @@ class ThirtyMetreRoadTest(RegressionCase, unittest.TestCase):
         self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', actual - book_m, raw),
                                         stop(2, 3, '')])
         self.pin(0, A, 'a')
-        self.pin(1, B, 'b')
+        self.pin(1, B, 'b', action='SAVE_SELECTION')
         self.drain()
         return self.segments()[0]
 
@@ -427,7 +439,7 @@ class StructuredImportTest(RegressionCase, unittest.TestCase):
         self.version = receipt['version_id']
         self.points = [s['point_id'] for s in self.view()['run']['stops']]
         self.pin(0, A, 'a')
-        self.pin(1, SCHOOL, 'b')
+        self.pin(1, SCHOOL, 'b', action='SAVE_SELECTION')
         self.drain()
         self.assertEqual([c.kind for c in self.open('DISTANCE_MISMATCH')], ['DISTANCE_MISMATCH'])
         with self.engine.connect() as conn:

@@ -33,7 +33,7 @@ from .map_builder import distance_rounding_m
 from .store import canonical_hash
 from prototype.road_geometry import meters
 
-ALGORITHM = 'recheck-6'  # 6: exception-only review, one 30 m business tolerance
+ALGORITHM = 'recheck-7'  # 6: exception-only, 30 m; 7: confirmed ends record length differences only
 STALE_RUNNING = timedelta(minutes=10)
 ATTACH_M = 50          # a stop further than this from its route-book road is not on that road
 # docs/REVIEW-UX-CORRECTIONS.md section 2: one business tolerance for map comparison.
@@ -91,8 +91,9 @@ def run_input(conn, v):
         if seq not in pinned and len(plan) == 1:
             planned[seq] = [plan[0].lon, plan[0].lat]
     trip_run = conn.execute(select(trips.c.full_run).where(trips.c.id == v.trip_id)).scalar()
+    confirmed = sorted(seq for seq, p in by_seq.items() if p.location_state == 'CONFIRMED')
     return dict(run=dict(run=trip_run, stops=run_stops, steps=steps), pinned=pinned, planned=planned,
-                points=by_seq, candidates=cands)
+                points=by_seq, candidates=cands, confirmed=confirmed)
 
 
 def plan_candidates(cands):
@@ -147,7 +148,7 @@ def segment_inputs(conn, v, network=None):
         vehicle_routing_profiles.c.body_group == v.body_group_confirmed)
         .order_by(vehicle_routing_profiles.c.version.desc())).scalar() or 'FORBID_PUBLIC_ROAD'
     whole = canonical_hash(dict(run=data['run'], pinned=sorted(data['pinned'].items()),
-                                planned=sorted(data['planned'].items()),
+                                planned=sorted(data['planned'].items()), confirmed=data['confirmed'],
                                 roles=sorted((seq, p.point_role) for seq, p in data['points'].items()),
                                 body_group=v.body_group_confirmed, u_turn=policy, network=network,
                                 algorithm=ALGORITHM))
@@ -271,6 +272,12 @@ def check_run(roads, data, inputs):
             res['per_road'] = distance_rows(inp['moves'], seg['per_road'])
             pending = [r for r in res['per_road'] if r['status'] != 'NORMAL']
             res['distance_state'] = 'REVIEW' if pending else 'NORMAL'
+            if pending and {inp['from_stop'], inp['to_stop']} <= set(data['confirmed']):
+                # Both stops were confirmed by a person and the roads, order and directions matched:
+                # the length difference is recorded with both values, not a second confirmation.
+                for r in pending:
+                    r['status'] = 'RECORDED'
+                res['distance_state'], pending = 'RECORDED', []
             if pending:  # one item per segment, settled once with one basis
                 found.append(dict(kind='DISTANCE_MISMATCH', roads=pending, route_book_m=res['route_book_m'],
                                   map_m=seg['distance_m'], tolerance=TOLERANCE_RULE))

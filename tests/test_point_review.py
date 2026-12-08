@@ -174,17 +174,15 @@ class PointReviewTest(ReviewFixture, unittest.TestCase):
         checks = self.client.get(f'/api/versions/{self.version}/checks').get_json()
         self.assertEqual([s['current'] for s in checks['segments']], [True])
 
-    def test_distance_difference_is_reported_and_only_accepted_with_basis(self):
+    def test_distance_difference_is_reported_and_confirmed_in_one_click(self):
         self.place(self.points[0], 0, 'a')
-        self.place(self.points[1], 300, 'b')
+        self.place(self.points[1], 300, 'b', action='SAVE_SELECTION')  # chosen but not confirmed
         self.drain()
         self.assertEqual(self.segment().check_state, 'CONFLICT')
         [mismatch] = self.open_conflicts('DISTANCE_MISMATCH')
         url = f'/api/versions/{self.version}/conflicts/{mismatch.id}/accept'
         headers = lambda key: {'If-Match': f'"{self.revision()}"', 'Idempotency-Key': key}
-        self.assertEqual(self.client.post(url, json={}, headers=headers('n')).status_code, 422)
-        ok = self.client.post(url, json=dict(basis=dict(text='PDF rounds to 0.1 km; verified on site plan')),
-                              headers=headers('y'))
+        ok = self.client.post(url, json={}, headers=headers('y'))  # confirming a length needs no note
         self.assertEqual(ok.status_code, 200, ok.get_json())
         self.assertEqual(self.open_conflicts('DISTANCE_MISMATCH'), [])
         # Re-confirming a point does not close or reopen the accepted difference by itself.

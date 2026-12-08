@@ -231,8 +231,10 @@ def accept_conflict(engine, actor_login, version_id, conflict_id, expected_revis
             raise StoreError('conflict_not_open', 409)
         if row.kind not in ACCEPTABLE_KINDS or json.loads(row.detail_json or '{}').get('acceptable') is False:
             raise StoreError('conflict_needs_fix', 422)
-        if not text:
+        # Confirming a road length per the route book is one click; other acceptances still need a reason.
+        if not text and row.kind != 'DISTANCE_MISMATCH':
             raise StoreError('basis_required', 422)
+        text = text or 'route_book_length_confirmed'
         revision, now = v.draft_revision + 1, utcnow()
         conn.execute(conflicts.update().where(conflicts.c.id == row.id).values(
             state='ACCEPTED_WITH_BASIS', resolution='accepted_with_basis', basis=text, resolved_by=actor,
