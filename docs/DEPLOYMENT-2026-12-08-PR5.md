@@ -1,5 +1,17 @@
 # PR #5 update on Oracle — 2026-12-08
 
+## Later update: optional notes and two-pane review
+
+- Current deployed code: `f397c4238ad90eacfd7807db976da825f5592604`, including `a1c525a` and `f689ae4`. This supersedes the earlier deployment below; PR #5 is still unmerged.
+- Changes: notes are always optional; save/confirmation outcomes appear beside their controls; wide-screen map/review panes scroll independently, and review-pane position is retained during refresh.
+- Encrypted backup completed before deployment; schema remains `0002`. Ran `manage recheck-drafts` and verified the queue completed.
+- All existing version, point, student and human-decision counts were preserved; checksum of human positions, point state, roles and decision references matched before/after.
+- Public HTTPS/login/access control, Saved Runs, live frontend code/style hashes, active services and backup freshness verified. Local map/login/upload Node checks passed.
+- Oracle isolated suite: **124 passed, 3 browser flows skipped (Node/Playwright unavailable), 9 subtests passed**.
+- No PDF/student dataset transferred, no real point confirmed, and no Run approved by the agent. Existing saved data can be reopened without uploading again.
+
+## Earlier deployment
+
 - Deployed commit: `96f22263e88aec514310514261295bb7676ce2da`.
 - PR #5 remains open and unmerged.
 - Existing HTTPS URL/login unchanged: https://zlm-oracle.duckdns.org:5050/school-nav/upload/library
