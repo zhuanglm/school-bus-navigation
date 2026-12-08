@@ -1,5 +1,15 @@
 # PR #5 update on Oracle — 2026-12-08
 
+## Latest update: same-position confirmation and stable outstanding items
+
+- Current deployed code: `1cfec1906b7c67432290a66bb8f245b293bdca87`, including `81968d2` and the confirmed-stop read-only UI fix. PR #5 remains unmerged.
+- Confirming a checked position without changing position/role saves the human decision and updates adjacent length classification without queuing a route calculation. Other outstanding items remain visible; actual position changes still trigger checks.
+- Automatic point results use their own candidate inputs rather than the whole Run's confirmation list. During a necessary update, previous results remain visible with an updating label; approval still requires current checks.
+- Backed up, deployed, ran `manage recheck-drafts` for the new rule/hash version and verified the queue completed; schema remains `0002`.
+- Oracle isolated suite: **126 passed, 3 browser flows skipped (Node/Playwright unavailable), 9 subtests passed**. Local map/login/upload Node checks passed. Public HTTPS, login, access control, live frontend hashes and backup health passed.
+- Version, point and student counts retained. Two legitimate user confirmations and a Run approval occurred during deployment; immutable decision snapshots reconstructed the exact pre-deployment human-point checksum, confirming those changes were user actions. The agent did not confirm or approve any real point/Run.
+- Refresh the saved Run page to test. This is the latest runtime version; entries below are historical.
+
 ## Later update: optional notes and two-pane review
 
 - Current deployed code: `f397c4238ad90eacfd7807db976da825f5592604`, including `a1c525a` and `f689ae4`. This supersedes the earlier deployment below; PR #5 is still unmerged.
