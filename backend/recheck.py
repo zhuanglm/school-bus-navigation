@@ -33,7 +33,8 @@ from .map_builder import distance_rounding_m
 from .store import canonical_hash
 from prototype.road_geometry import meters
 
-ALGORITHM = 'recheck-8'  # 6: exception-only, 30 m; 7: confirmed ends record length differences only; 8: only without route issues
+ALGORITHM = 'recheck-9'  # 6: exception-only, 30 m; 7: confirmed ends record length differences only;
+#                          8: only without route issues; 9: per-point and per-segment input hashes
 STALE_RUNNING = timedelta(minutes=10)
 ATTACH_M = 50          # a stop further than this from its route-book road is not on that road
 # docs/REVIEW-UX-CORRECTIONS.md section 2: one business tolerance for map comparison.
@@ -135,37 +136,107 @@ def point_auto(point, cands, open_kinds=()):
     return dict(detail, state='NORMAL', reason='located_without_reference')
 
 
-def segment_inputs(conn, v, network=None):
-    """Everything the checks depend on, hashed per segment.
+def point_hash(cands):
+    """Input of one point's automatic location result: its own candidates and the rule. Nothing else."""
+    return canonical_hash(dict(rule=POINT_RULE, algorithm=ALGORITHM, candidates=sorted(
+        (c.id, c.lon, c.lat, bool(c.reference_only), c.source_type, c.input_revision or 0,
+         bool(json.loads(c.evidence_json or '{}').get('rederived'))) for c in cands)))
 
-    Segments are not independent: the validated route builder uses the
-    previous segment's arrival heading and anchor-based inference, so every
-    segment's input covers the whole Run (positions, steps, vehicle, map).
+
+def point_hashes(conn, v):
+    """Current input hash of every point of the version, for telling current automatic results from old ones."""
+    cands = {}
+    for c in conn.execute(select(point_candidates).where(point_candidates.c.version_id == v.id)):
+        cands.setdefault(c.point_id, []).append(c)
+    ids = [r.id for r in conn.execute(select(version_points.c.id).where(version_points.c.version_id == v.id))]
+    return {pid: point_hash(cands.get(pid, [])) for pid in ids}
+
+
+def segment_inputs(conn, v, network=None):
+    """Everything a segment's check depends on, hashed per segment.
+
+    The validated builder runs on the whole Run, but a segment's result only
+    depends on the route-book steps, the positions and roles of its two stops
+    and of the stop before it (arrival heading), the vehicle and the map.
+    Positions are the effective ones: the person's choice, else the single
+    current candidate. Whether a stop is confirmed is not an input: it only
+    decides whether a length difference is recorded or listed, which is
+    updated in place without rerunning the route (reclassify_lengths).
     """
     network = network or map_fingerprint(os.environ.get('MAP_DATA_DIR'))
     data = run_input(conn, v)
     policy = conn.execute(select(vehicle_routing_profiles.c.u_turn_policy).where(
         vehicle_routing_profiles.c.body_group == v.body_group_confirmed)
         .order_by(vehicle_routing_profiles.c.version.desc())).scalar() or 'FORBID_PUBLIC_ROAD'
-    whole = canonical_hash(dict(run=data['run'], pinned=sorted(data['pinned'].items()),
-                                planned=sorted(data['planned'].items()), confirmed=data['confirmed'],
-                                roles=sorted((seq, p.point_role) for seq, p in data['points'].items()),
-                                body_group=v.body_group_confirmed, u_turn=policy, network=network,
-                                algorithm=ALGORITHM))
+    effective = {**data['planned'], **data['pinned']}
+    roles = {seq: p.point_role for seq, p in data['points'].items()}
+    common = canonical_hash(dict(run=data['run'], body_group=v.body_group_confirmed, u_turn=policy,
+                                 network=network, algorithm=ALGORITHM))
+    order = [s['seq'] for s in data['run']['stops']]
     seq_of_point = {p.id: seq for seq, p in data['points'].items()}
     out = {}
     for seg in conn.execute(select(version_segments).where(version_segments.c.version_id == v.id)):
         legs = [m for m in data['run']['steps'] if m['kind'] == 'move' and seg.step_from < m['step_seq'] < seg.step_to]
-        out[seg.id] = dict(from_stop=seq_of_point.get(seg.from_point_id), to_stop=seq_of_point.get(seg.to_point_id),
-                           moves=legs, u_turn=policy, network=network, whole=whole,
-                           hash=canonical_hash(dict(whole=whole, segment=[seg.from_point_id, seg.to_point_id])))
+        a, b = seq_of_point.get(seg.from_point_id), seq_of_point.get(seg.to_point_id)
+        before = order[order.index(a) - 1] if a in order and order.index(a) > 0 else None
+        local = [(seq, effective.get(seq), roles.get(seq)) for seq in (before, a, b)]
+        out[seg.id] = dict(from_stop=a, to_stop=b, moves=legs, u_turn=policy, network=network,
+                           hash=canonical_hash(dict(common=common, segment=[seg.from_point_id, seg.to_point_id],
+                                                    local=local)))
     return out
 
 
-def run_hash(conn, v, network=None):
-    """The whole-Run input hash that automatic point results are valid for."""
-    inputs = segment_inputs(conn, v, network)
-    return next(iter(inputs.values()))['whole'] if inputs else None
+def _length_conflict(pending, route_book_m, map_m):
+    return dict(kind='DISTANCE_MISMATCH', roads=pending, route_book_m=route_book_m, map_m=map_m,
+                tolerance=TOLERANCE_RULE)
+
+
+def reclassify_lengths(conn, v, point_id, now):
+    """After a confirmation or reopening that did not move anything: update only the length classification
+    of the point's own segments. Nothing is rerouted, and no other item is touched.
+
+    Both stops confirmed by a person and no other issue on the segment: differences over 30 m are recorded.
+    Otherwise they are listed again (unless already settled by a person).
+    """
+    inputs = segment_inputs(conn, v)
+    confirmed = {p.id for p in conn.execute(select(version_points.c.id).where(
+        version_points.c.version_id == v.id, version_points.c.location_state == 'CONFIRMED'))}
+    changed = []
+    for seg in conn.execute(select(version_segments).where(
+            version_segments.c.version_id == v.id,
+            (version_segments.c.from_point_id == point_id) | (version_segments.c.to_point_id == point_id))):
+        edges = json.loads(seg.edges_json or '{}')
+        if seg.check_state not in ('PASSED', 'CONFLICT') or seg.input_hash != inputs[seg.id]['hash'] \
+                or not edges.get('per_road'):
+            continue  # not checked for the current positions: the worker will classify it
+        rows = edges['per_road']
+        pending = [r for r in rows if r.get('deviation_m') is not None and abs(r['deviation_m']) > TOLERANCE_M]
+        items = conn.execute(select(conflicts).where(
+            conflicts.c.version_id == v.id, conflicts.c.object_type == 'SEGMENT', conflicts.c.object_id == seg.id,
+            conflicts.c.state.in_(('OPEN', 'ACCEPTED_WITH_BASIS')))).all()
+        length = [c for c in items if c.kind == 'DISTANCE_MISMATCH' and not json.loads(c.detail_json or '{}')
+                  .get('incomplete')]
+        other_open = [c for c in items if c.state == 'OPEN' and c not in length]
+        record = bool(pending) and not other_open and {seg.from_point_id, seg.to_point_id} <= confirmed
+        for r in pending:
+            r['status'] = 'RECORDED' if record else 'REVIEW'
+        if pending:
+            edges['distance_state'] = 'RECORDED' if record else 'REVIEW'
+        if record:
+            conn.execute(conflicts.update().where(conflicts.c.id.in_([c.id for c in length if c.state == 'OPEN']))
+                         .values(state='SUPERSEDED', resolution='length_recorded_ends_confirmed', resolved_at=now))
+        elif pending and not length:
+            item = _length_conflict(pending, edges.get('route_book_m'), edges.get('distance_m'))
+            conn.execute(conflicts.insert().values(
+                id=new_id(), version_id=v.id, object_type='SEGMENT', object_id=seg.id, kind=item.pop('kind'),
+                blocking=True, detail_json=json.dumps(item), input_revision=v.draft_revision, created_at=now))
+        still_open = conn.execute(select(conflicts.c.id).where(
+            conflicts.c.version_id == v.id, conflicts.c.object_type == 'SEGMENT', conflicts.c.object_id == seg.id,
+            conflicts.c.state == 'OPEN')).first()
+        conn.execute(version_segments.update().where(version_segments.c.id == seg.id).values(
+            check_state='CONFLICT' if still_open else 'PASSED', edges_json=json.dumps(edges)))
+        changed.append(seg.id)
+    return changed
 
 
 def _pin(roads, pinned):
@@ -280,9 +351,8 @@ def check_run(roads, data, inputs):
                 for r in pending:
                     r['status'] = 'RECORDED'
                 res['distance_state'], pending = 'RECORDED', []
-            if pending:  # one item per segment, settled once with one basis
-                found.append(dict(kind='DISTANCE_MISMATCH', roads=pending, route_book_m=res['route_book_m'],
-                                  map_m=seg['distance_m'], tolerance=TOLERANCE_RULE))
+            if pending:  # one item per segment, settled once
+                found.append(_length_conflict(pending, res['route_book_m'], seg['distance_m']))
         results[sid] = dict(res, state='CONFLICT' if found else 'PASSED', conflicts=found)
     return results, run
 
@@ -370,7 +440,7 @@ def _derive_dependents(roads, built, data, changed, candidates):
     return out
 
 
-def _write_point_auto(conn, v, data, whole, now):
+def _write_point_auto(conn, v, data, now):
     """Record the automatic location result of every point, separately from any human decision."""
     # UNLOCATED / MULTI_CANDIDATE only restate the candidate count, which is judged here from the current
     # candidates; other point problems (e.g. a changed anchor) keep the point with a person.
@@ -392,7 +462,8 @@ def _write_point_auto(conn, v, data, whole, now):
         conn.execute(version_points.update().where(version_points.c.id == point.id).values(
             auto_state=auto['state'], auto_lon=position[0] if position else None,
             auto_lat=position[1] if position else None, auto_detail_json=json.dumps(auto),
-            auto_rule=f'{POINT_RULE}/{ALGORITHM}', auto_input_hash=whole, auto_checked_at=now))
+            auto_rule=f'{POINT_RULE}/{ALGORITHM}', auto_input_hash=point_hash(data['candidates'].get(point.id, [])),
+            auto_checked_at=now))
 
 
 def run_once(engine, roads_factory, network=None):
@@ -406,7 +477,6 @@ def run_once(engine, roads_factory, network=None):
             inputs = segment_inputs(conn, v, network)
             data = run_input(conn, v)
             candidates = data['candidates']
-            whole = run_hash(conn, v, network)
     if v is None:
         with write_tx(engine) as conn:
             _supersede(conn, job)
@@ -491,7 +561,11 @@ def run_once(engine, roads_factory, network=None):
                         detail_json=json.dumps(dict(anchor_stop=seq, nearest_m=round(min(near), 1) if near else None,
                                                     acceptable=False)),
                         input_revision=job.input_revision, created_at=now))
-        _write_point_auto(conn, v, data, whole, now)
+        data['candidates'] = {}  # re-read: candidates may have been added above
+        for c in conn.execute(select(point_candidates).where(point_candidates.c.version_id == v.id)
+                              .order_by(point_candidates.c.created_at, point_candidates.c.id)):
+            data['candidates'].setdefault(c.point_id, []).append(c)
+        _write_point_auto(conn, v, data, now)
         if rederived_auto:  # an unchosen point now sits at its re-derived candidate: check again at it
             queue_recheck(conn, job.owner_id, v.id, v.draft_revision, 'rederived_candidates')
         states = [r['state'] for r in results.values()]

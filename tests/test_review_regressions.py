@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from backend.approval import approve
 from backend.db import new_id, utcnow, write_tx
-from backend.db.schema import (conflicts, point_candidates, point_decisions, version_dates, version_points,
+from backend.db.schema import (conflicts, point_candidates, point_decisions, processing_jobs, version_dates, version_points,
                                version_segments)
 from backend.map_builder import RoadMap
 from backend.recheck import run_once
@@ -450,6 +450,74 @@ class ExceptionOnlyApprovalTest(RegressionCase, unittest.TestCase):
         receipt = decide_point(self.engine, 'tester', self.version, self.points[1], self.revision(), 'c',
                                dict(action='CONFIRM', candidate_id=candidate))
         self.assertEqual(receipt['location_state'], 'CONFIRMED')
+
+
+class LocalUpdateTest(RegressionCase, unittest.TestCase):
+    """Confirming the position already used changes nothing on the route: no rerun, and nothing disappears."""
+    save_located = ExceptionOnlyApprovalTest.save_located
+
+    def setUp(self):
+        super().setUp()
+        from prototype.road_geometry import meters
+        # Stop 2's candidate is 45 m from its map reference; segment 1 -> 2 is 45 m longer on the map.
+        self.save_located([stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', meters(A, B) - 45),
+                           stop(2, 3, ''), move(4, 'Continue', 'EXAMPLE RD', 'NE', meters(B, C)), stop(3, 5, '')],
+                          [A, B, C], [at_distance(A, 10, 0), at_distance(B, 45, 180), at_distance(C, 10, 0)])
+        self.drain()
+
+    def queued(self):
+        with self.engine.connect() as conn:
+            return conn.execute(select(processing_jobs).where(processing_jobs.c.version_id == self.version,
+                                                              processing_jobs.c.state == 'QUEUED')).all()
+
+    def plan(self, index):
+        return next(c['id'] for c in self.view()['run']['stops'][index]['candidates'] if not c['reference_only'])
+
+    def reference(self, index):
+        return next(c['id'] for c in self.view()['run']['stops'][index]['candidates'] if c['reference_only'])
+
+    def decide(self, index, key, **body):
+        return decide_point(self.engine, 'tester', self.version, self.points[index], self.revision(), key, body)
+
+    def snapshot(self):
+        view = self.view()
+        return ([(s['review']['state'], s['review']['updating']) for s in view['run']['stops']],
+                [(s['check_current'], s['distance_state']) for s in view['run']['map']['segments']])
+
+    def test_confirming_the_checked_position_keeps_everything_else_and_reruns_nothing(self):
+        states, segments = self.snapshot()
+        self.assertEqual(states, [('AUTO_NORMAL', False), ('NEEDS_REVIEW', False), ('AUTO_NORMAL', False)])
+        self.assertEqual(segments, [(True, 'REVIEW'), (True, 'NORMAL')])
+        [length] = self.open('DISTANCE_MISMATCH')
+        self.decide(1, 'c2', action='CONFIRM', candidate_id=self.plan(1))
+        self.assertEqual(self.queued(), [])
+        states, segments = self.snapshot()
+        self.assertEqual(states, [('AUTO_NORMAL', False), ('CONFIRMED', False), ('AUTO_NORMAL', False)])
+        self.assertEqual(segments, [(True, 'REVIEW'), (True, 'NORMAL')])
+        self.assertEqual([c.id for c in self.open('DISTANCE_MISMATCH')], [length.id])  # stop 1 is only automatic
+        # Stop 1 confirmed at its own position too: the difference is recorded at once, still without a rerun.
+        self.decide(0, 'c1', action='CONFIRM', candidate_id=self.plan(0))
+        self.assertEqual(self.queued(), [])
+        self.assertEqual(self.open('DISTANCE_MISMATCH'), [])
+        self.assertEqual(self.snapshot()[1], [(True, 'RECORDED'), (True, 'NORMAL')])
+        self.assertEqual(self.segments()[0].check_state, 'PASSED')
+        # Reopening stop 1 lists the difference again, with both lengths, without a rerun.
+        self.decide(0, 'r1', action='REOPEN')
+        self.assertEqual(self.queued(), [])
+        [again] = self.open('DISTANCE_MISMATCH')
+        self.assertEqual(len(json.loads(again.detail_json)['roads']), 1)
+        self.assertEqual(self.snapshot()[1], [(True, 'REVIEW'), (True, 'NORMAL')])
+
+    def test_a_different_position_rechecks_its_own_segments_and_keeps_items_listed_meanwhile(self):
+        [length] = self.open('DISTANCE_MISMATCH')
+        self.decide(1, 'm2', action='CONFIRM', candidate_id=self.reference(1))
+        self.assertEqual(len(self.queued()), 1)
+        states, segments = self.snapshot()
+        self.assertEqual(states, [('AUTO_NORMAL', False), ('CONFIRMED', False), ('AUTO_NORMAL', False)])
+        self.assertEqual([current for current, _ in segments], [False, False])  # the two segments through stop 2
+        self.assertEqual([c.id for c in self.open('DISTANCE_MISMATCH')], [length.id])  # kept until replaced
+        self.drain()
+        self.assertEqual([current for current, _ in self.snapshot()[1]], [True, True])
 
 
 class StructuredImportTest(RegressionCase, unittest.TestCase):

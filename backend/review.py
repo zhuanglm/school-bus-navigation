@@ -144,6 +144,10 @@ def decide_point(engine, actor_login, version_id, point_id, expected_revision, i
         from .recheck import plan_candidates  # local: recheck imports this module
         everything = conn.execute(select(point_candidates).where(point_candidates.c.point_id == point.id)).all()
         plan = plan_candidates(everything)
+        # Where the route was checked through this stop before the decision: the person's choice, else the
+        # single current candidate. Confirming that same position changes nothing on the route.
+        was_at = [point.selected_lon, point.selected_lat] if point.selected_lon is not None else \
+            ([plan[0].lon, plan[0].lat] if len(plan) == 1 else None)
         previous = dict(role=point.point_role, state=point.location_state, candidate_id=point.selected_candidate_id,
                         position=[point.selected_lon, point.selected_lat] if point.selected_lon is not None else None,
                         decision_id=point.current_decision_id)
@@ -168,7 +172,8 @@ def decide_point(engine, actor_login, version_id, point_id, expected_revision, i
             location_state=state, current_decision_id=decision, updated_at=now))
         conn.execute(trip_versions.update().where(trip_versions.c.id == v.id).values(
             draft_revision=revision, calibration_revision=v.calibration_revision + 1, saved_at=now, saved_by=actor))
-        moved = [lon, lat] != (previous['position'] or [None, None]) or new_role != point.point_role
+        now_at = [lon, lat] if lon is not None else ([plan[0].lon, plan[0].lat] if len(plan) == 1 else None)
+        moved = now_at != was_at or new_role != point.point_role
         conn.execute(manual_edits.insert().values(
             id=new_id(), version_id=v.id, object_type='POINT', object_id=point.id, field='location',
             before_json=json.dumps(previous), after_json=json.dumps(dict(role=new_role, state=state,
@@ -183,10 +188,17 @@ def decide_point(engine, actor_login, version_id, point_id, expected_revision, i
                 state='RESOLVED', resolution='point_confirmed', basis=f'decision:{decision}', resolved_by=actor,
                 resolved_at=now))
         affected_points, segments, job = [point.id], [], None
-        if action != 'REOPEN' and (moved or action == 'CONFIRM'):
+        if moved:
+            # The route through this stop changed: its segments and the points inferred from it are checked
+            # again. Their current items stay listed, marked as updating, until the check replaces them.
             affected_points += dependents(conn, v.id, point.id)
             segments = _stale_segments(conn, v.id, affected_points)
             job = queue_recheck(conn, actor, v.id, revision, 'point_decision', affected_points, segments)
+        else:
+            # Same position, same role: nothing is rerouted. Only the length classification of this stop's own
+            # segments can change (both ends confirmed -> recorded; reopened -> listed again).
+            from .recheck import reclassify_lengths  # local: recheck imports this module
+            segments = reclassify_lengths(conn, v, point.id, now)
         _audit(conn, actor, f'POINT_{action}', 'version_point', point.id, v.id, idem_key, decision_id=decision)
         receipt = dict(saved_at=now, draft_revision=revision, version_id=v.id, point_id=point.id,
                        location_state=state, role=new_role, decision_id=decision,

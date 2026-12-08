@@ -53,17 +53,17 @@ def effective_dates(conn, v):
 
 def gate(conn, actor, v):
     """The approval checklist for the current revision. Every item is checked; nothing is skipped."""
-    from .recheck import segment_inputs
+    from .recheck import point_hashes, segment_inputs
     points = conn.execute(select(version_points).where(version_points.c.version_id == v.id)).all()
     decisions = {d.id: d for d in conn.execute(select(point_decisions).where(point_decisions.c.version_id == v.id))}
     inputs = segment_inputs(conn, v)
-    whole = next(iter(inputs.values()))['whole'] if inputs else None
+    hashes = point_hashes(conn, v)
     # A position is acceptable when a person confirmed it, or the current automatic check found it normal
     # and nobody has started a different choice. Automatic results are never counted as human decisions.
     confirmed = [p.id for p in points if p.location_state == 'CONFIRMED' and p.current_decision_id in decisions
                  and decisions[p.current_decision_id].action == 'CONFIRM']
     automatic = [p.id for p in points if p.id not in confirmed and p.selected_lon is None
-                 and p.auto_state == 'NORMAL' and p.auto_input_hash is not None and p.auto_input_hash == whole]
+                 and p.auto_state == 'NORMAL' and p.auto_input_hash is not None and p.auto_input_hash == hashes.get(p.id)]
     unresolved = [p.id for p in points if p.id not in confirmed and p.id not in automatic]
     segments = conn.execute(select(version_segments).where(version_segments.c.version_id == v.id)).all()
     unchecked = [s.id for s in segments if s.check_state not in ('PASSED', 'CONFLICT')

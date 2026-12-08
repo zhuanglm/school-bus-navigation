@@ -492,12 +492,12 @@ def _version_summary(conn, v):
                          .where(version_points.c.version_id == v.id)).scalar()
     confirmed = conn.execute(select(func.count()).select_from(version_points).where(
         version_points.c.version_id == v.id, version_points.c.location_state == 'CONFIRMED')).scalar()
-    from .recheck import run_hash  # local: recheck depends on this module
-    whole = run_hash(conn, v) if v.content_state == 'DRAFT' else None
-    automatic = conn.execute(select(func.count()).select_from(version_points).where(
+    from .recheck import point_hashes  # local: recheck depends on this module
+    hashes = point_hashes(conn, v) if v.content_state == 'DRAFT' else {}
+    automatic = sum(1 for p in conn.execute(select(version_points.c.id, version_points.c.auto_input_hash).where(
         version_points.c.version_id == v.id, version_points.c.location_state != 'CONFIRMED',
-        version_points.c.selected_lon.is_(None), version_points.c.auto_state == 'NORMAL',
-        version_points.c.auto_input_hash == whole)).scalar() if whole else 0
+        version_points.c.selected_lon.is_(None), version_points.c.auto_state == 'NORMAL'))
+        if p.auto_input_hash is not None and p.auto_input_hash == hashes.get(p.id))
     open_blocking = conn.execute(select(func.count()).select_from(conflicts).where(
         conflicts.c.version_id == v.id, conflicts.c.state == 'OPEN', conflicts.c.blocking.is_(True))).scalar()
     return dict(version_id=v.id, version_no=v.version_no, content_state=v.content_state,
@@ -508,21 +508,26 @@ def _version_summary(conn, v):
                 points_resolved=confirmed + automatic, open_blocking_issues=open_blocking)
 
 
-def _point_review(p, v, whole):
+def _point_review(p, v, current_hash):
     """What a point needs from a person, from the server's own records; automatic and human results stay apart."""
     detail = json.loads(p.auto_detail_json) if p.auto_detail_json else None
-    current = p.auto_input_hash is not None and p.auto_input_hash == whole
+    current = p.auto_input_hash is not None and p.auto_input_hash == current_hash
+    updating = False
     if p.location_state == 'CONFIRMED':
         state = 'CONFIRMED'                      # a person confirmed it
     elif v.content_state != 'DRAFT':
         state = 'AUTO_NORMAL' if p.auto_state == 'NORMAL' else 'NEEDS_REVIEW'
     elif p.selected_lon is not None:
         state = 'NEEDS_REVIEW'                   # a person started another choice: finish it
-    elif p.auto_state is None or not current:
-        state = 'NOT_CHECKED'                    # waiting for the automatic check of the current content
+    elif p.auto_state is None:
+        state = 'NOT_CHECKED'                    # never checked yet
+    elif not current:
+        # Being checked again: keep showing the last result, marked as updating, so nothing disappears.
+        state, updating = {'NORMAL': 'AUTO_NORMAL'}.get(p.auto_state, 'NEEDS_REVIEW'), True
     else:
         state = {'NORMAL': 'AUTO_NORMAL'}.get(p.auto_state, 'NEEDS_REVIEW')
-    return dict(state=state, auto_state=p.auto_state, auto=detail, auto_current=current, auto_rule=p.auto_rule,
+    return dict(state=state, updating=updating, auto_state=p.auto_state, auto=detail, auto_current=current,
+                auto_rule=p.auto_rule,
                 checked_at=p.auto_checked_at)
 
 
@@ -550,8 +555,8 @@ def version_view(engine, actor_login, version_id):
                                                    if p.current_decision_id])))}
         counts = dict(conn.execute(select(version_students.c.stop_id, func.count()).where(
             version_students.c.version_id == v.id).group_by(version_students.c.stop_id)).all())
-        from .recheck import plan_candidates, run_hash  # local: recheck depends on this module
-        whole = run_hash(conn, v) if v.content_state == 'DRAFT' else None
+        from .recheck import plan_candidates, point_hashes  # local: recheck depends on this module
+        hashes = point_hashes(conn, v) if v.content_state == 'DRAFT' else {}
         out_stops = []
         for s in stops:
             p = points.get(s.id)
@@ -579,7 +584,7 @@ def version_view(engine, actor_login, version_id):
                                                    input_revision=c.input_revision,
                                                    rederived=bool(json.loads(c.evidence_json or '{}').get('rederived')))
                                               for c in cands.get(p.id, [])] if p else [],
-                                  review=_point_review(p, v, whole) if p else None, map=location))
+                                  review=_point_review(p, v, hashes.get(p.id)) if p else None, map=location))
         out_steps = []
         for st in steps:
             if st.kind == 'STOP':
