@@ -100,7 +100,7 @@ class BackupTest(StorageCase, unittest.TestCase):
         self.assertNotIn(b'SQLite format 3', raw)
         self.assertEqual(list((self.root / 'work').iterdir()), [])  # no plaintext left behind
         result = backup.verify_restore(self.target, set_id, self.identity, self.root / 'work', self.cipher)
-        self.assertEqual(result['tables'], 33)
+        self.assertEqual(result['tables'], 34)  # 33 tables + alembic_version
         self.assertTrue(result['student_decrypt_checked'])
         with self.assertRaises(backup.BackupError):
             backup.verify_restore(self.target, set_id, self.identity, self.root / 'work', FieldCipher({9: b'\x09' * 32}))

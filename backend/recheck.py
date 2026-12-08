@@ -29,6 +29,7 @@ from .db import new_id, utcnow, write_tx
 from .db.schema import (conflicts, trips, point_candidates, processing_jobs, trip_versions, vehicle_routing_profiles,
                         version_moves, version_points, version_segments, version_steps, version_stops)
 from .review import queue_recheck
+from .location_library import is_library
 from .map_builder import distance_rounding_m
 from .store import canonical_hash
 from prototype.road_geometry import meters
@@ -98,7 +99,15 @@ def run_input(conn, v):
 
 
 def plan_candidates(cands):
-    """Current route-book candidates of a point; re-derived ones replace those they were derived again from."""
+    """Current plan candidates of a point.
+
+    Positions from the library of confirmed positions come first and stand alone
+    when present (PRD 8.1: library, then map, then route-book inference). Otherwise
+    route-book candidates, where re-derived ones replace those derived again from.
+    """
+    library = [c for c in cands if is_library(c)]
+    if library:
+        return library
     plan = [c for c in cands if not c.reference_only]
     newer = [c for c in plan if json.loads(c.evidence_json or '{}').get('rederived')]
     if newer:
@@ -126,6 +135,15 @@ def point_auto(point, cands, open_kinds=()):
                     candidates=[dict(id=c.id, label=c.label, position=[c.lon, c.lat]) for c in plan])
     c = plan[0]
     detail = dict(candidate_id=c.id, source=c.source_type, position=[c.lon, c.lat], tolerance_m=TOLERANCE_M)
+    if is_library(c):
+        # A position a person confirmed on another Run: offered first, and a person confirms it here too.
+        evidence = json.loads(c.evidence_json or '{}')
+        detail.update(confirmed_at=evidence.get('confirmed_at'), same_direction=evidence.get('same_direction'),
+                      approach_dir=evidence.get('approach_dir'))
+        if reference is not None:
+            detail.update(reference=[reference.lon, reference.lat],
+                          distance_m=meters([c.lon, c.lat], [reference.lon, reference.lat]))
+        return dict(detail, state='REVIEW', reason='location_library')
     if reference is not None:
         d = meters([c.lon, c.lat], [reference.lon, reference.lat])
         detail.update(reference=[reference.lon, reference.lat], distance_m=d)

@@ -395,27 +395,26 @@ V2.0 的“先查缓存、再调用地理编码服务”和“自动继承并视
 
 继承必须同时满足：同一区域、道路身份一致、交点方位一致、停靠语义一致、相邻路线关系一致（PRD 8）。只是显示文字相同不继承。继承的坐标标为“继承，待确认”，记录来源版本和原校准依据，上传者审核时确认。跨学年继承待 PRD 决定（PRD 15 第 1 条）。早晚班站点配对不用站名字符串，在定位确认后按位置配对。
 
-### 5.3.1 已确认位置库（PRD 8.1，设计，尚未实现）
+### 5.3.1 已确认位置库（PRD 8.1，迁移 `0003`，`backend/location_library.py`）
 
-新增表 `location_library`（明文，不含学生资料）：
+表 `location_library`（明文，不含学生资料）：
 
 | 字段 | 含义 |
 | --- | --- |
 | `id`、`authority_id` | 条目及所属运输局；查询一律带运输局条件，不跨运输局共享 |
-| `kind` | `ADDRESS`、`INTERSECTION`、`SCHOOL_ENTRY`、`SCHOOL_EXIT`、`SCHOOL_STOP` |
-| `match_key` | 规范化匹配键：门牌号 + 街道 + 城市；两条路名固定排序 + 方位；学校身份 + 出入口名称 |
-| `name_raw` | 路书原文站名 |
-| `lon`、`lat`、`curb_side`、`approach_dir` | 停靠坐标、停靠侧及进出方向；同一键可按方向保存多条 |
+| `kind`、`match_key` | `SCHOOL`／`INTERSECTION`／`ADDRESS`／`NAME` 及规范化匹配键（规则 `library-key-1`） |
+| `name_raw`、`role` | 路书原文站名、路点角色 |
+| `lon`、`lat`、`approach_dir` | 停靠坐标和到达方向（首站取离开方向） |
 | `source_version_id`、`source_point_id`、`decision_id` | 来源版本、路点和人工 CONFIRM 决定 |
-| `confirmed_by`、`confirmed_at`、`rule_version` | 确认人、时间、规则版本 |
-| `superseded_by` | 被新确认记录替代时指向新条目；不删除历史 |
+| `confirmed_by`、`confirmed_at`、`rule_version`、`created_at` | 确认人、时间、规则版本 |
+| `retired_at` | 来源路点被重新打开或改位置时退役；不删除历史 |
 
-索引：`(authority_id, match_key, approach_dir)`。规范化函数版本化并写入 `rule_version`，规则变化后可重建匹配键。
+索引：`(authority_id, match_key)`。
 
-- **写入：** 批准整条路线时，把其中人工 CONFIRM 的位置写入或更新库；自动正常的位置不写入，以免未经人看过的结果扩散。
-- **读取：** 生成候选时，按本路点的规范化键在同一运输局内精确匹配，命中条目以 `source_type='LOCATION_LIBRARY'` 写入 `point_candidates`，证据记录来源条目、来源版本和确认人。候选参加 30 米比较；多个相距超过 30 米的条目全部列出。从不直接写入 `selected_*` 或 CONFIRM。
-- **取用记录：** 每次命中写入审计（操作者、条目、目标版本）。
-- **不加密：** 门牌地址以明文保存（产品负责人 2026-12-08 决定）：库中没有学生资料，地址只是为修正停靠位置与地图地址的偏差。学生字段加密（8.2.1）不变。
+- **写入：** `decide_point` 每次决定后调用 `record_point`：先退役该路点的旧条目；若当前是人工 CONFIRM，再写入新条目。自动正常不写入。`manage build-location-library` 从全部人工确认点建库并作用到所有草稿。
+- **读取：** 保存新 Run 时（以及建库命令对已有草稿）调用 `apply`：对未确认的站点按匹配键在同一运输局内精确匹配，命中条目以 `source_type='INHERITED'`、`evidence.origin='location_library'` 写入 `point_candidates`（沿用现有来源枚举，避免重建带触发器的表），证据含条目、来源版本、确认时间和方向是否相同；1 米内重复条目只给一次。冻结版本不变。
+- **优先：** `plan_candidates` 在存在库候选时只取库候选作为计划位置，路线检查按它进行；地图参考照常比较。`point_auto` 对库候选给出 `REVIEW / location_library`：预先选中，仍需人工确认一次，不写成 CONFIRM。多个相距超过 1 米的库条目时按多候选处理，由人选择。
+- **不加密：** 门牌地址以明文保存（产品负责人 2026-12-08 决定）。学生字段加密（8.2.1）不变。
 
 ### 5.4 可替换
 

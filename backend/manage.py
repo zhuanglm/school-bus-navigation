@@ -10,6 +10,8 @@
   recheck-worker   run queued route rechecks until stopped (MAP_DATA_DIR = local road snapshot)
   recheck-once     run queued route rechecks once and exit
   recheck-drafts   queue a recheck for every open draft (after a rule or map change)
+  build-location-library  fill the library from every position a person confirmed, offer it on open
+                   drafts as candidates (never confirmed automatically) and queue their rechecks
   import-runs FILE [RUN ...]   save Runs from a structured parse-result JSON (no PDF) as drafts
 
 Configuration (environment, never committed):
@@ -103,6 +105,25 @@ def queue_all_drafts(engine):
     return len(drafts)
 
 
+def build_location_library(engine):
+    """Library from confirmed positions, then offered on every open draft. Safe to run again."""
+    from sqlalchemy import select
+    from .db import write_tx
+    from .db.schema import trip_versions
+    from .location_library import apply, build
+    from .review import queue_recheck
+    with write_tx(engine) as conn:
+        added = build(conn)
+        offered = 0
+        for v in conn.execute(select(trip_versions.c.id, trip_versions.c.created_by, trip_versions.c.draft_revision)
+                              .where(trip_versions.c.content_state == 'DRAFT')).all():
+            touched = apply(conn, v.id)
+            if touched:
+                offered += len(touched)
+                queue_recheck(conn, v.created_by, v.id, v.draft_revision, 'location_library', touched)
+    return dict(entries_added=added, points_offered=offered)
+
+
 def import_runs(engine, path, wanted, login=None, cipher=None):
     """Save Runs from a structured parse result (the JSON the upload job returns), not from a PDF.
 
@@ -185,6 +206,9 @@ def main(argv=None):
             pass
         print(json.dumps(backup.verify_restore(backup.make_target(kind, location), args[0], args[1],
                                                state_dir(), cipher)))
+        return 0
+    if cmd == 'build-location-library':
+        print(json.dumps(build_location_library(engine)))
         return 0
     if cmd == 'recheck-drafts':
         print(json.dumps(dict(queued=queue_all_drafts(engine))))

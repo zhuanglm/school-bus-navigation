@@ -520,6 +520,62 @@ class LocalUpdateTest(RegressionCase, unittest.TestCase):
         self.assertEqual([current for current, _ in self.snapshot()[1]], [True, True])
 
 
+class LocationLibraryTest(RegressionCase, unittest.TestCase):
+    """Positions a person confirmed are offered first on other Runs; a person still confirms them there."""
+
+    def save_named(self, run_id, names, key):
+        stops = [dict(seq=i + 1, name=n, raw=n, time='7:00 AM', students=[]) for i, n in enumerate(names)]
+        steps = [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')]
+        run = dict(run=run_id, description='AM', steps=steps, stops=stops, checks=dict(ok=True))
+        job = dict(owner='tester', sha256=key[0] * 64, size=1, result=dict(
+            upload_context=dict(authority=dict(code='OSTA'), operator=dict(code='VOYAGO')),
+            header=dict(route='V99'), runs=[run], generated=[], schema_version='test'))
+        self.version = save_run(self.engine, self.cipher, 'tester', key, 0, key, dict(body_group='BIG_YELLOW'),
+                                job)['version_id']
+        self.points = [s['point_id'] for s in self.view()['run']['stops']]
+        return self.version
+
+    def test_keys_ignore_spelling_and_order_but_not_the_place(self):
+        from backend.location_library import match_key
+        self.assertEqual(match_key('St Isabel School Acc (65) (C)'), match_key('ST ISABEL SCHOOL ACCESS'))
+        self.assertEqual(match_key('1030 Old Carp Road'), match_key('1030 OLD CARP RD.'))
+        self.assertNotEqual(match_key('1030 OLD CARP RD'), match_key('1032 OLD CARP RD'))
+        self.assertEqual(match_key('INVENTION AT VIBERT DOUGLAS', 'NE'), match_key('VIBERT DOUGLAS & INVENTION', 'NE'))
+        self.assertNotEqual(match_key('INVENTION AT VIBERT DOUGLAS', 'NE'), match_key('INVENTION AT VIBERT DOUGLAS', 'SW'))
+
+    def test_a_confirmed_school_is_offered_first_on_another_run_and_still_needs_one_confirmation(self):
+        from backend.manage import build_location_library
+        first = self.save_named('SYN.910', ['ST ISABEL SCHOOL ACC', '1030 OLD CARP RD'], 'a')
+        school = at_distance(A, 12, 90)
+        self.pin(0, school, 'c')                       # a person confirms the school on the first Run
+        second = self.save_named('SYN.911', ['St Isabel School Access (65)', '9 OTHER ST'], 'b')
+        stops = self.view()['run']['stops']
+        [offered] = [c for c in stops[0]['candidates'] if c['library']]
+        self.assertEqual(offered['coordinates'], school)
+        self.assertEqual(stops[0]['candidates'][0]['id'], offered['id'])          # shown first
+        self.assertEqual([c for c in stops[1]['candidates'] if c['library']], [])  # different place: nothing
+        self.drain()
+        review = self.view()['run']['stops'][0]['review']
+        self.assertEqual((review['state'], review['auto']['reason']), ('NEEDS_REVIEW', 'location_library'))
+        self.assertNotEqual(self.view()['run']['stops'][0]['location_state'], 'CONFIRMED')  # never automatic
+        decide_point(self.engine, 'tester', second, self.points[0], self.revision(), 'ok',
+                     dict(action='CONFIRM', candidate_id=offered['id']))
+        self.assertEqual(self.view()['run']['stops'][0]['review']['state'], 'CONFIRMED')
+        # Rebuilding is safe and offers nothing twice.
+        self.assertEqual(build_location_library(self.engine)['points_offered'], 0)
+        self.assertNotEqual(first, second)
+
+    def test_reopening_retires_the_entry(self):
+        from backend.location_library import apply
+        self.save_named('SYN.920', ['ST ISABEL SCHOOL ACC', '1030 OLD CARP RD'], 'a')
+        self.pin(0, A, 'c')
+        decide_point(self.engine, 'tester', self.version, self.points[0], self.revision(), 'r', dict(action='REOPEN'))
+        self.save_named('SYN.921', ['ST ISABEL SCHOOL ACC', '9 OTHER ST'], 'b')
+        self.assertEqual([c for c in self.view()['run']['stops'][0]['candidates'] if c['library']], [])
+        with write_tx(self.engine) as conn:
+            self.assertEqual(apply(conn, 'no-such-version'), [])
+
+
 class StructuredImportTest(RegressionCase, unittest.TestCase):
     """Server verification path: structured Run data in, recheck on the database Run, no PDF anywhere."""
 

@@ -1,4 +1,4 @@
-"""First-release persistence schema (docs/PERSISTENCE-PLAN.md, 32 tables).
+"""First-release persistence schema (docs/PERSISTENCE-PLAN.md, 32 tables; 0003 adds location_library).
 
 Written with SQLAlchemy Core only so the same metadata can later target
 PostgreSQL. Identifiers are application generated UUIDv7 text, timestamps are
@@ -461,5 +461,22 @@ audit_log = Table(
     nonblank('action'))
 Index('ix_audit_log_object', audit_log.c.object_type, audit_log.c.object_id)
 
-TABLE_COUNT = 32
+# --- Shared library of confirmed positions (migration 0003, PRD 8.1) -------------
+# Plain text, no student data. A hit is offered as a candidate; a person confirms it.
+location_library = Table(
+    'location_library', metadata, pk(),
+    fk('authority_id', 'transport_authorities.id'),
+    Column('kind', Text, nullable=False), Column('match_key', Text, nullable=False),
+    Column('name_raw', Text, nullable=False), Column('role', Text, nullable=False),
+    Column('lon', Float, nullable=False), Column('lat', Float, nullable=False), Column('approach_dir', Text),
+    fk('source_version_id', 'trip_versions.id', ondelete='CASCADE'),
+    fk('source_point_id', 'version_points.id', ondelete='CASCADE'),
+    fk('decision_id', 'point_decisions.id', ondelete='CASCADE'),
+    fk('confirmed_by', 'users.id'), ts('confirmed_at'), Column('rule_version', Text, nullable=False),
+    ts('created_at'), ts('retired_at', nullable=True),
+    enum_check('kind', ('ADDRESS', 'INTERSECTION', 'SCHOOL', 'NAME')),
+    coord_pair('lon', 'lat', 'coords'))
+Index('ix_location_library_key', location_library.c.authority_id, location_library.c.match_key)
+
+TABLE_COUNT = 33
 assert len(metadata.tables) == TABLE_COUNT, sorted(metadata.tables)

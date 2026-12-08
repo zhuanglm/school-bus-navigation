@@ -199,6 +199,8 @@ def decide_point(engine, actor_login, version_id, point_id, expected_revision, i
             # segments can change (both ends confirmed -> recorded; reopened -> listed again).
             from .recheck import reclassify_lengths  # local: recheck imports this module
             segments = reclassify_lengths(conn, v, point.id, now)
+        from .location_library import record_point  # a confirmed position joins the library; reopening retires it
+        record_point(conn, v.id, point.id, now)
         _audit(conn, actor, f'POINT_{action}', 'version_point', point.id, v.id, idem_key, decision_id=decision)
         receipt = dict(saved_at=now, draft_revision=revision, version_id=v.id, point_id=point.id,
                        location_state=state, role=new_role, decision_id=decision,

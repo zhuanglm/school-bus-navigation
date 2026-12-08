@@ -249,6 +249,8 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
                                                                            run_row.default_wheelchair)
         else 'user_confirmed_per_run', created_by=actor, created_at=now, saved_by=actor, saved_at=now))
     _write_content(conn, cipher, version, authority, run, parsed)
+    from .location_library import apply as offer_library  # library first: shown before map and inference
+    offer_library(conn, version)
     conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
                  .values(workspace_version_id=version, outcome='DRAFT'))
     _audit(conn, actor, 'DRAFT_SAVED', 'trip_version', version, version, operation, upload_run=run_row.id)
@@ -508,6 +510,16 @@ def _version_summary(conn, v):
                 points_resolved=confirmed + automatic, open_blocking_issues=open_blocking)
 
 
+def _library_evidence(c):
+    """Where a library position came from: when it was confirmed and whether the bus arrived the same way."""
+    from .location_library import is_library
+    if not is_library(c):
+        return None
+    e = json.loads(c.evidence_json or '{}')
+    return dict(confirmed_at=e.get('confirmed_at'), approach_dir=e.get('approach_dir'),
+                same_direction=e.get('same_direction'))
+
+
 def _point_review(p, v, current_hash):
     """What a point needs from a person, from the server's own records; automatic and human results stay apart."""
     detail = json.loads(p.auto_detail_json) if p.auto_detail_json else None
@@ -556,6 +568,7 @@ def version_view(engine, actor_login, version_id):
         counts = dict(conn.execute(select(version_students.c.stop_id, func.count()).where(
             version_students.c.version_id == v.id).group_by(version_students.c.stop_id)).all())
         from .recheck import plan_candidates, point_hashes  # local: recheck depends on this module
+        from .location_library import is_library
         hashes = point_hashes(conn, v) if v.content_state == 'DRAFT' else {}
         out_stops = []
         for s in stops:
@@ -582,8 +595,10 @@ def version_view(engine, actor_login, version_id):
                                   candidates=[dict(id=c.id, label=c.label, coordinates=[c.lon, c.lat],
                                                    source_type=c.source_type, reference_only=c.reference_only,
                                                    input_revision=c.input_revision,
-                                                   rederived=bool(json.loads(c.evidence_json or '{}').get('rederived')))
-                                              for c in cands.get(p.id, [])] if p else [],
+                                                   rederived=bool(json.loads(c.evidence_json or '{}').get('rederived')),
+                                                   library=_library_evidence(c))
+                                              for c in sorted(cands.get(p.id, []), key=lambda c: not is_library(c))]
+                                  if p else [],
                                   review=_point_review(p, v, hashes.get(p.id)) if p else None, map=location))
         out_steps = []
         for st in steps:
