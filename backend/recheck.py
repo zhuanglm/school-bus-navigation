@@ -33,7 +33,7 @@ from .map_builder import distance_rounding_m
 from .store import canonical_hash
 from prototype.road_geometry import meters
 
-ALGORITHM = 'recheck-7'  # 6: exception-only, 30 m; 7: confirmed ends record length differences only
+ALGORITHM = 'recheck-8'  # 6: exception-only, 30 m; 7: confirmed ends record length differences only; 8: only without route issues
 STALE_RUNNING = timedelta(minutes=10)
 ATTACH_M = 50          # a stop further than this from its route-book road is not on that road
 # docs/REVIEW-UX-CORRECTIONS.md section 2: one business tolerance for map comparison.
@@ -272,9 +272,11 @@ def check_run(roads, data, inputs):
             res['per_road'] = distance_rows(inp['moves'], seg['per_road'])
             pending = [r for r in res['per_road'] if r['status'] != 'NORMAL']
             res['distance_state'] = 'REVIEW' if pending else 'NORMAL'
-            if pending and {inp['from_stop'], inp['to_stop']} <= set(data['confirmed']):
-                # Both stops were confirmed by a person and the roads, order and directions matched:
+            if pending and not found and {inp['from_stop'], inp['to_stop']} <= set(data['confirmed']):
+                # Both stops were confirmed by a person and the roads, order, directions and turns matched:
                 # the length difference is recorded with both values, not a second confirmation.
+                # With an end only automatically normal it stays listed: a length difference helps find
+                # a misplaced position, though it is not a full position check.
                 for r in pending:
                     r['status'] = 'RECORDED'
                 res['distance_state'], pending = 'RECORDED', []

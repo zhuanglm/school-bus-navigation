@@ -228,6 +228,31 @@ class RepeatedRoadTest(RegressionCase, unittest.TestCase):
                          [('MAIN ST', 150, 100, 'RECORDED'), ('LOOP RD', 200, 300, 'RECORDED'),
                           ('MAIN ST', 150, 100, 'RECORDED')])
 
+    def test_an_end_not_confirmed_by_a_person_keeps_the_length_listed_and_one_click_settles_it(self):
+        self.drain()
+        [c] = self.open('DISTANCE_MISMATCH')
+        accept_conflict(self.engine, 'tester', self.version, c.id, self.revision(), 'len', {})  # no note needed
+        self.assertEqual(self.open('DISTANCE_MISMATCH'), [])
+        states = {s['seq']: s['review']['state'] for s in self.view()['run']['stops']}
+        self.assertNotEqual(states[2], 'CONFIRMED')  # settling the length never confirms a stop
+
+    def test_a_route_issue_keeps_the_length_listed_even_with_confirmed_ends(self):
+        from unittest import mock
+        import backend.recheck as recheck
+        real = recheck.check_run
+
+        def with_u_turn(roads, data, inputs):
+            for inp in inputs.values():
+                inp['moves'][1] = dict(inp['moves'][1], action='U-TURN')
+            return real(roads, data, inputs)
+        self.pin(1, self.end, 'c')
+        with mock.patch.object(recheck, 'check_run', with_u_turn):
+            self.drain()
+        [segment] = self.segments()
+        self.assertEqual(segment.check_state, 'CONFLICT')
+        self.assertEqual(len(self.open('U_TURN')), 1)
+        self.assertEqual(len(self.open('DISTANCE_MISMATCH')), 1)
+
     def test_occurrences_that_cannot_be_split_are_incomplete_not_passed(self):
         from unittest import mock
         with mock.patch.object(RoadMap, 'per_road_distances', staticmethod(lambda groups, edges: (None, None))):
