@@ -16,6 +16,12 @@ const small=page=>page.$$eval('.review-panel button,.review-panel select,.review
   // The stop with two candidates is listed first and says why it needs a person.
   assert.match(await page.textContent('.review-panel > .review-points .review-point >> nth=0'),/2\..*需要处理/);
   await page.click('.review-panel > .review-points .review-point >> nth=0');
+  // Two panes: scrolling the review content to the bottom leaves the map in view.
+  await page.$eval('#review',el=>{el.scrollTop=el.scrollHeight;});await page.evaluate(()=>window.scrollTo(0,document.body.scrollHeight));
+  const panes=await page.evaluate(()=>{const m=document.querySelector('#map svg').getBoundingClientRect(),r=document.querySelector('#review');return {mapTop:m.top,mapBottom:m.bottom,inner:getComputedStyle(r).overflowY,scrolls:r.scrollHeight>r.clientHeight,scrolled:r.scrollTop};});
+  assert.equal(panes.inner,'auto');assert.ok(panes.mapTop>=0&&panes.mapBottom<=1000,JSON.stringify(panes));
+  if(panes.scrolls)assert.ok(panes.scrolled>0,JSON.stringify(panes));
+  await page.$eval('#review',el=>{el.scrollTop=0;});
   assert.match(await page.textContent('.review-why'),/有 2 个路书候选位置/);
   // Choosing one of the listed candidates needs no written note.
   await page.click('.review-candidate input >> nth=0');
