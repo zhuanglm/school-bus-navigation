@@ -1,5 +1,16 @@
 # PR #5 update on Oracle — 2026-12-08
 
+## Latest update: confirmed-position library, migration 0003
+
+- Current deployed code: `4feff327e8d76c0e987051bbad750d82b821fa0e`; PR #5 remains unmerged. Earlier runtime versions below are historical.
+- Completed in order: encrypted backup → migrate `0002` to `0003` → verify schema → `python -m backend.manage build-location-library` → drain/verify queued candidate rechecks.
+- Built 16 active library entries from human confirmations on WCR.005 and ISA.001. Offered candidates to 14 existing draft stops; no human confirmation was fabricated.
+- ST ISABEL on ISA.101 has an exact library-key match from the confirmed school stop on ISA.001 and received a library candidate. The source stop itself was not replaced.
+- Existing Run/version/point/student/human-decision counts retained; all confirmed point positions and roles match their immutable confirmation snapshots. Foreign-key check reports no errors and no queued/running rechecks remain.
+- Created an additional encrypted backup after building the library. Backup success, services, public HTTPS/login/access control, Saved Runs and live frontend hashes verified.
+- Oracle isolated suite: **129 passed, 3 browser flows skipped (Node/Playwright unavailable), 9 subtests passed**. Local map/login/upload Node checks passed.
+- Original PDFs were not transferred or retained. Missing-road straight-line inference remains unimplemented; the deployment does not enable it. A library hit is a candidate for a person to confirm, not automatic route approval.
+
 ## Latest update: same-position confirmation and stable outstanding items
 
 - Current deployed code: `1cfec1906b7c67432290a66bb8f245b293bdca87`, including `81968d2` and the confirmed-stop read-only UI fix. PR #5 remains unmerged.
