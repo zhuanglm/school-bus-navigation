@@ -138,7 +138,6 @@ class PointReviewTest(ReviewFixture, unittest.TestCase):
         point = self.points[0]
         cases = [dict(action='CONFIRM'),  # no position
                  dict(action='CONFIRM', manual_position=dict(longitude=200, latitude=1), basis=dict(text='x')),
-                 dict(action='CONFIRM', manual_position=dict(longitude=1, latitude=1), role='SCHOOL_STOP'),  # role change needs a reason
                  dict(action='CONFIRM', manual_position=dict(longitude=1, latitude=1), basis=dict(text='x'),
                       role='PARKING_LOT')]
         for i, body in enumerate(cases):
@@ -263,13 +262,11 @@ class PointReviewTest(ReviewFixture, unittest.TestCase):
                              ['CONFIRM', 'REOPEN'])
         self.assertEqual(self.view()['run']['stops'][0]['map']['coordinates'], along(0))
 
-    def test_role_is_recorded_and_changing_it_needs_a_reason(self):
+    def test_role_is_recorded_and_changing_it_needs_no_note(self):
         school = self.points[1]
         body = dict(action='SAVE_SELECTION', manual_position=dict(longitude=along(100)[0], latitude=along(100)[1]),
                     role='SCHOOL_STOP')
-        self.assertEqual(self.decide(school, body, 'r1').status_code, 422)
-        body['basis'] = dict(text='Drop-off loop inside the school grounds')
-        self.assertEqual(self.decide(school, body, 'r2').get_json()['role'], 'SCHOOL_STOP')
+        self.assertEqual(self.decide(school, body, 'r1').get_json()['role'], 'SCHOOL_STOP')
         self.assertEqual(self.view()['run']['stops'][1]['role'], 'SCHOOL_STOP')
 
     def test_moving_an_anchor_rederives_dependents_without_moving_them(self):

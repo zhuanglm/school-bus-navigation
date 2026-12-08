@@ -80,7 +80,7 @@ function goToStopReview(stop){
 function reviewCtx(){return {lang,versionId:id,canPlace:!!mapSection?.canPlace,select(pid){const stop=view.run.stops.find(s=>s.point_id===pid);if(stop)goToStopReview(stop);},refresh:refreshReview,reload:fetchView,watchChecks};}
 function refreshReview(){
  if(!view?.version.editable)return;
- const ctx=reviewCtx();$('#review').replaceChildren(window.pointReview.render(view,ctx));
+ const ctx=reviewCtx(),pane=$('#review'),top=pane.scrollTop;pane.replaceChildren(window.pointReview.render(view,ctx));pane.scrollTop=top;  // a save never jumps the pane
  mapSection?.updateReview(window.pointReview.marks(view,ctx));
 }
 async function fetchView(){

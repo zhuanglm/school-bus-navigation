@@ -29,18 +29,18 @@ const small=page=>page.$$eval('.review-panel button,.review-panel select,.review
   assert.match(await page.textContent('.review-normal'),/2\..*人工已确认/);
   // The worker checks the segment; the page shows the result for the current input.
   await page.waitForFunction(()=>/1 → 2 · 通过/.test(document.querySelector('.review-checks').textContent),null,{timeout:30000});
-  // Moving a stop far from its candidates is a decision that needs a reason.
+  // Moving a stop far from its candidates is confirmed without any note; the outcome shows beside the buttons.
   assert.equal(await page.getAttribute('.review-normal','open'),'');  // the selected stop's group stays open
   await page.click('text=调整停靠位置');await page.click('text=在地图上点选或拖动');
   const box=await page.locator('#map svg').boundingBox();await page.mouse.click(box.x+box.width*0.6,box.y+box.height*0.45);
   await page.waitForSelector('.review-marker.draft');
   const lat=Number(await page.inputValue('.review-manual input >> nth=0'));assert.ok(Number.isFinite(lat));
   await page.fill('.review-manual input >> nth=0',String(lat+0.001));await page.press('.review-manual input >> nth=0','Tab');  // about 110 m away
-  await page.click('text=确认调整后的位置');await page.waitForSelector('.review-panel .error');
-  assert.match(await page.textContent('.review-panel .error'),/超过 30 米/);
-  await page.fill('.review-detail textarea','Curb side moved after site visit');
-  await page.click('text=保存草稿（暂不确认）');await page.waitForSelector('.review-ok');
-  assert.match(await page.textContent('.review-panel > .review-points'),/2\..*需要处理/);
+  await page.click('text=确认调整后的位置');await page.waitForSelector('.review-detail .review-ok');
+  const shown=await page.$eval('.review-detail .review-ok',el=>{const r=el.getBoundingClientRect();return r.top>=0&&r.bottom<=window.innerHeight;});
+  assert.ok(shown,'the outcome of a confirmation is visible next to the buttons');
+  assert.equal(await page.$('.review-panel .error'),null);
+  assert.match(await page.textContent('.review-normal'),/2\..*人工已确认/);
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/point-review.png`,fullPage:true});
   assert.deepEqual(await small(page),[]);
   assert.deepEqual(errors,[]);

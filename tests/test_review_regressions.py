@@ -401,7 +401,7 @@ class ExceptionOnlyApprovalTest(RegressionCase, unittest.TestCase):
         items = {i['code']: i['ok'] for i in refused.exception.extra['items']}
         self.assertFalse(items['no_blocking_issues'])
 
-    def test_beyond_30_m_position_shows_both_positions_and_needs_a_reason_to_confirm(self):
+    def test_beyond_30_m_position_shows_both_positions_and_either_one_is_confirmed_without_a_note(self):
         far = at_distance(B, 45, 180)
         self.save_located([stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')],
                           [A, B], [A, far])
@@ -410,14 +410,24 @@ class ExceptionOnlyApprovalTest(RegressionCase, unittest.TestCase):
         self.assertEqual((second['state'], second['auto']['reason']), ('NEEDS_REVIEW', 'position_offset'))
         self.assertEqual((second['auto']['position'], second['auto']['reference']), (B, far))
         self.assertAlmostEqual(second['auto']['distance_m'], 45, places=6)
-        candidate = next(c['id'] for c in self.view()['run']['stops'][1]['candidates'] if not c['reference_only'])
-        from backend.store import StoreError
-        with self.assertRaises(StoreError) as refused:
-            decide_point(self.engine, 'tester', self.version, self.points[1], self.revision(), 'c1',
-                         dict(action='CONFIRM', candidate_id=candidate))
-        self.assertEqual(refused.exception.code, 'basis_required')
+        listed = {c['reference_only']: c['id'] for c in self.view()['run']['stops'][1]['candidates']}
+        # The person picks one of the two positions; no note is asked for either way.
+        decide_point(self.engine, 'tester', self.version, self.points[1], self.revision(), 'c1',
+                     dict(action='CONFIRM', candidate_id=listed[True]))
+        stop2 = self.view()['run']['stops'][1]
+        self.assertEqual((stop2['review']['state'], stop2['map']['coordinates']), ('CONFIRMED', far))
         decide_point(self.engine, 'tester', self.version, self.points[1], self.revision(), 'c2',
-                     dict(action='CONFIRM', candidate_id=candidate, basis=dict(text='Curb checked on site')))
+                     dict(action='CONFIRM', candidate_id=listed[False]))
+        stop2 = self.view()['run']['stops'][1]
+        self.assertEqual((stop2['review']['state'], stop2['map']['coordinates']), ('CONFIRMED', B))
+
+    def test_a_far_manual_position_and_other_acceptances_need_no_note(self):
+        self.save_located([stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')],
+                          [A, B], [A, B])
+        moved = at_distance(B, 200, 90)
+        decide_point(self.engine, 'tester', self.version, self.points[1], self.revision(), 'm',
+                     dict(action='CONFIRM', manual_position=dict(longitude=moved[0], latitude=moved[1]),
+                          role='SCHOOL_STOP'))
         self.assertEqual(self.view()['run']['stops'][1]['review']['state'], 'CONFIRMED')
 
     def test_old_drafts_are_rechecked_after_the_rule_change(self):
