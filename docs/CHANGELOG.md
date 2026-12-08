@@ -291,3 +291,10 @@ V2.1 中关于仅查看自身上传结果及公司内共享范围未定的表述
 5. HTTPS、认证、保留周期、备份和删除策略。
 
 本版未将“自行选择公司”解释为自动获得其他成员学生资料的权限，也未将后续集中审批提前纳入当前版本。
+## 2026-12-08 — Confirmed stops open read-only; editing is explicit
+
+- A successful point confirmation closes its form and returns it to the normal-stop list. Selecting the point again shows its current decision and an explicit Edit stop action, not another confirmation form.
+- Automatically normal stops also open read-only. Only an explicit edit exposes candidates, coordinates and save actions; cancelling discards local edits without reopening or changing the server decision.
+- Unchanged confirmed positions cannot be resubmitted; meaningful edits can be saved and confirmed. In-flight submissions are guarded and controls disabled, retaining the existing retry idempotency key.
+- Read-only points do not display selectable editing overlays. A confirmation's completion message is visible after the form closes.
+- Browser regression updated to check form closure, read-only reopening without a revision change, explicit editing, unchanged-submit prevention and cancellation. Synthetic UI walkthrough verified the same flow; no real user point was confirmed.

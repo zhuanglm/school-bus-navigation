@@ -27,18 +27,33 @@ const small=page=>page.$$eval('.review-panel button,.review-panel select,.review
   await page.click('.review-candidate input >> nth=0');
   await page.click('text=确认这个候选位置');await page.waitForSelector('.review-ok');
   assert.match(await page.textContent('.review-normal'),/2\..*人工已确认/);
+  assert.equal(await page.locator('.review-detail').count(),0,'confirmation closes the point form');
+  assert.equal(await page.getAttribute('.review-normal','open'),null,'confirmed stops return to the folded normal list');
+  const beforeView=await (await fetch(`${base}/api/versions/${version}`)).json();
+  await page.click('.review-normal summary');
+  await page.locator('.review-normal .review-point').filter({hasText:/^2\./}).click();
+  await page.waitForSelector('.review-readonly');
+  assert.equal(await page.locator('.review-candidate input').count(),0,'reopening a confirmed stop is read-only');
+  assert.equal(await page.getByRole('button',{name:'确认这个候选位置',exact:true}).count(),0);
+  const afterView=await (await fetch(`${base}/api/versions/${version}`)).json();
+  assert.equal(afterView.version.draft_revision,beforeView.version.draft_revision,'viewing does not create another decision');
+  await page.getByRole('button',{name:'编辑站点',exact:true}).click();
+  assert.equal(await page.getByRole('button',{name:'保存修改并确认',exact:true}).isEnabled(),false,'unchanged confirmed points cannot be resubmitted');
+  await page.getByRole('button',{name:'取消编辑',exact:true}).click();
+  await page.waitForSelector('.review-readonly');
   // The worker checks the segment; the page shows the result for the current input.
   await page.waitForFunction(()=>/1 → 2 · 通过/.test(document.querySelector('.review-checks').textContent),null,{timeout:30000});
   // Moving a stop far from its candidates is confirmed without any note; the outcome shows beside the buttons.
-  assert.equal(await page.getAttribute('.review-normal','open'),'');  // the selected stop's group stays open
+  await page.getByRole('button',{name:'编辑站点',exact:true}).click();
   await page.click('text=调整停靠位置');await page.click('text=在地图上点选或拖动');
   const box=await page.locator('#map svg').boundingBox();await page.mouse.click(box.x+box.width*0.6,box.y+box.height*0.45);
   await page.waitForSelector('.review-marker.draft');
   const lat=Number(await page.inputValue('.review-manual input >> nth=0'));assert.ok(Number.isFinite(lat));
   await page.fill('.review-manual input >> nth=0',String(lat+0.001));await page.press('.review-manual input >> nth=0','Tab');  // about 110 m away
-  await page.click('text=确认调整后的位置');await page.waitForSelector('.review-detail .review-ok');
-  const shown=await page.$eval('.review-detail .review-ok',el=>{const r=el.getBoundingClientRect();return r.top>=0&&r.bottom<=window.innerHeight;});
-  assert.ok(shown,'the outcome of a confirmation is visible next to the buttons');
+  await page.click('text=保存修改并确认');await page.waitForSelector('.review-panel > .review-ok');
+  assert.equal(await page.locator('.review-detail').count(),0,'editing closes again after saving the changed point');
+  const shown=await page.$eval('.review-panel > .review-ok',el=>{const r=el.getBoundingClientRect();return r.top>=0&&r.bottom<=window.innerHeight;});
+  assert.ok(shown,'the confirmation outcome is visible after the form closes');
   assert.equal(await page.$('.review-panel .error'),null);
   assert.match(await page.textContent('.review-normal'),/2\..*人工已确认/);
   if(process.env.SCREENSHOT_DIR)await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/point-review.png`,fullPage:true});
