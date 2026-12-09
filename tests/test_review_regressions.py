@@ -184,6 +184,31 @@ class PerRoadDistanceTest(RegressionCase, unittest.TestCase):
         receipt = approve(self.engine, 'tester', self.version, self.revision(), 'k2', {})
         self.assertIn(receipt['lifecycle_state'], ('ACTIVE', 'PENDING_EFFECTIVE'))
 
+    def test_editing_an_approved_route_lists_nothing_already_handled(self):
+        from backend.approval import create_revision
+        for c in [c for c in self.open() if c.blocking and c.kind == 'DISTANCE_MISMATCH']:
+            accept_conflict(self.engine, 'tester', self.version, c.id, self.revision(), 'x' + c.id, {})
+        self.pin(1, SCHOOL, 'confirm')
+        self.drain()
+        approve(self.engine, 'tester', self.version, self.revision(), 'k2', {})
+        approved = self.version
+        self.version = create_revision(self.engine, self.cipher, 'tester', approved, 'edit')['version_id']
+        self.drain()
+        self.assertEqual([c.kind for c in self.open() if c.blocking], [])         # nothing to handle again
+        stops = self.view()['run']['stops']
+        self.assertEqual({s['seq']: s['review']['state'] for s in stops}, {1: 'AUTO_NORMAL', 2: 'AUTO_NORMAL'})
+        self.assertEqual(stops[1]['review']['auto']['reason'], 'unchanged_from_active')
+        self.assertEqual(stops[1]['location_state'], 'HAS_CANDIDATES')           # not a new confirmation
+        with self.engine.connect() as conn:
+            kept = conn.execute(select(conflicts).where(conflicts.c.version_id == self.version,
+                                                        conflicts.c.state == 'ACCEPTED_WITH_BASIS')).all()
+        self.assertEqual([c.kind for c in kept], ['DISTANCE_MISMATCH'])           # still settled, with who and why
+        # Changing one stop rechecks only what depends on it; the others stay handled.
+        self.points = [s['point_id'] for s in stops]
+        self.pin(1, at_distance(SCHOOL, 60, 0), 'move')
+        self.drain()
+        self.assertTrue(self.open())                                               # the moved stop is checked afresh
+
 
 class RepeatedRoadTest(RegressionCase, unittest.TestCase):
     """A road driven twice is measured per occurrence; a total that happens to agree never passes it."""

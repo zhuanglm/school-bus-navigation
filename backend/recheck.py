@@ -93,7 +93,9 @@ def run_input(conn, v):
         if seq not in pinned and len(plan) == 1:
             planned[seq] = [plan[0].lon, plan[0].lat]
     trip_run = conn.execute(select(trips.c.full_run).where(trips.c.id == v.trip_id)).scalar()
-    confirmed = sorted(seq for seq, p in by_seq.items() if p.location_state == 'CONFIRMED')
+    # Settled by a person: confirmed here, or carried unchanged from a version where a person confirmed it.
+    confirmed = sorted(seq for seq, p in by_seq.items() if p.location_state == 'CONFIRMED' or (
+        seq not in pinned and any(is_carried(c) for c in plan_candidates(cands.get(p.id, [])))))
     return dict(run=dict(run=trip_run, stops=run_stops, steps=steps), pinned=pinned, planned=planned,
                 points=by_seq, candidates=cands, confirmed=confirmed)
 
@@ -244,8 +246,8 @@ def reclassify_lengths(conn, v, point_id, now):
     Otherwise they are listed again (unless already settled by a person).
     """
     inputs = segment_inputs(conn, v)
-    confirmed = {p.id for p in conn.execute(select(version_points.c.id).where(
-        version_points.c.version_id == v.id, version_points.c.location_state == 'CONFIRMED'))}
+    data = run_input(conn, v)
+    confirmed = {data['points'][seq].id for seq in data['confirmed']}
     changed = []
     for seg in conn.execute(select(version_segments).where(
             version_segments.c.version_id == v.id,
@@ -546,7 +548,16 @@ def run_once(engine, roads_factory, network=None):
             _supersede(conn, job)  # the draft moved on: this result is discarded
             return job.id
         now = utcnow()
+        current = {r.id: r for r in conn.execute(select(
+            version_segments.c.id, version_segments.c.check_state, version_segments.c.input_hash).where(
+            version_segments.c.version_id == v.id))}
         for sid, res in results.items():
+            seg = current.get(sid)
+            if seg is not None and seg.check_state in ('PASSED', 'CONFLICT') \
+                    and seg.input_hash == inputs[sid]['hash'] and res['state'] in ('PASSED', 'CONFLICT'):
+                # Nothing this segment depends on changed: keep its result and how its items were settled,
+                # so an item a person already handled is not listed again.
+                continue
             conn.execute(conflicts.update().where(
                 conflicts.c.version_id == v.id, conflicts.c.object_type == 'SEGMENT', conflicts.c.object_id == sid,
                 conflicts.c.state == 'OPEN').values(state='SUPERSEDED', resolved_at=now))

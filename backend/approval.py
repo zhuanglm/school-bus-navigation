@@ -20,6 +20,7 @@ from .db.schema import (audit_log, authority_operators, conflicts, nav_ready_seg
                         vehicle_routing_profiles, version_dates, version_moves, version_points, version_schools,
                         version_segments, version_steps, version_stops, version_student_notes, version_students)
 from .store import StoreError, _audit, _conflict, _idem, _readable, _remember, canonical_hash, request_hash, user_id
+from .store import CARRIED
 from prototype.road_geometry import meters
 
 
@@ -346,7 +347,18 @@ def _copy(conn, cipher, actor, src):
             plan += 0 if c.reference_only else 1
             if not c.reference_only:
                 copied.append([c.lon, c.lat])
-        # A confirmed position that is one of the copied candidates adds no second choice.
+        if p.location_state == 'CONFIRMED' and p.selected_lon is not None:
+            # Confirmed in the approved version: carried as the only plan, so the stop stays normal and
+            # settled here. Never written as a new confirmation; the person opens it to change it.
+            conn.execute(point_candidates.insert().values(
+                id=new_id(), version_id=vid, point_id=points[p.id], lon=p.selected_lon, lat=p.selected_lat,
+                source_type='INHERITED', label=f'v{src.version_no}', source_step_seq=p.step_seq,
+                evidence_json=json.dumps(dict(origin=CARRIED, base_version_id=src.id, base_point_id=p.id)),
+                inherited_decision_id=p.current_decision_id, input_revision=1, created_at=now))
+            conn.execute(version_points.update().where(version_points.c.id == points[p.id]).values(
+                location_state='HAS_CANDIDATES'))
+            continue
+        # A chosen position that is one of the copied candidates adds no second choice.
         if p.selected_lon is not None and not any(meters([p.selected_lon, p.selected_lat], c) < 1 for c in copied):
             # The earlier confirmation is a sourced candidate here, never a confirmation.
             conn.execute(point_candidates.insert().values(
@@ -361,15 +373,35 @@ def _copy(conn, cipher, actor, src):
             _conflict(conn, vid, 'POINT', points[p.id], 'MULTI_CANDIDATE', candidates=plan)
         elif not plan:
             _conflict(conn, vid, 'POINT', points[p.id], 'UNLOCATED', reason='inherited_without_position')
+    # Route checks and how their items were settled come along: a segment whose inputs are unchanged keeps
+    # its result, so nothing a person already handled is listed again. Changed inputs are checked afresh.
+    from .recheck import segment_inputs
+    src_hash = {sid: inp['hash'] for sid, inp in segment_inputs(conn, src).items()}
+    segments = {}
     for s in conn.execute(select(version_segments).where(version_segments.c.version_id == src.id)):
+        segments[s.id] = new_id()
+        current = s.check_state in ('PASSED', 'CONFLICT') and s.input_hash == src_hash.get(s.id)
         conn.execute(version_segments.insert().values(
-            id=new_id(), version_id=vid, from_point_id=points[s.from_point_id], to_point_id=points[s.to_point_id],
-            step_from=s.step_from, step_to=s.step_to, edges_json=s.edges_json, geometry_json=s.geometry_json,
-            check_state='NOT_CHECKED'))
+            id=segments[s.id], version_id=vid, from_point_id=points[s.from_point_id],
+            to_point_id=points[s.to_point_id], step_from=s.step_from, step_to=s.step_to, edges_json=s.edges_json,
+            geometry_json=s.geometry_json, check_state=s.check_state if current else 'NOT_CHECKED',
+            input_revision=1, network_version=s.network_version, profile_version=s.profile_version,
+            algorithm_version=s.algorithm_version, checked_at=s.checked_at if current else None))
+    new_hash = segment_inputs(conn, conn.execute(select(trip_versions).where(trip_versions.c.id == vid)).first())
+    for old, new in segments.items():
+        conn.execute(version_segments.update().where(version_segments.c.id == new,
+                                                     version_segments.c.check_state != 'NOT_CHECKED')
+                     .values(input_hash=new_hash[new]['hash']))
+    ids = {'POINT': points, 'SEGMENT': segments, 'VERSION': {src.id: vid}}
     for c in conn.execute(select(conflicts).where(conflicts.c.version_id == src.id,
-                                                  conflicts.c.object_type == 'VERSION',
-                                                  conflicts.c.kind == 'SOURCE_MISMATCH')):
-        _conflict(conn, vid, 'VERSION', vid, 'SOURCE_MISMATCH', **json.loads(c.detail_json or '{}'))
+                                                  conflicts.c.state.in_(('OPEN', 'ACCEPTED_WITH_BASIS')))):
+        target = ids.get(c.object_type, {}).get(c.object_id)
+        if target is None:
+            continue
+        if c.object_type == 'POINT' and c.kind in ('MULTI_CANDIDATE', 'UNLOCATED'):
+            continue  # restated from the copied candidates
+        conn.execute(conflicts.insert().values(dict(c._mapping, id=new_id(), version_id=vid, object_id=target,
+                                                    input_revision=1, created_at=now)))
     students = {}
     for s in conn.execute(select(version_students).where(version_students.c.version_id == src.id)):
         students[s.id] = new_id()
