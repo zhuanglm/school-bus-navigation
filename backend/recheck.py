@@ -264,7 +264,9 @@ def reclassify_lengths(conn, v, point_id, now):
         length = [c for c in items if c.kind == 'DISTANCE_MISMATCH' and not json.loads(c.detail_json or '{}')
                   .get('incomplete')]
         other_open = [c for c in items if c.state == 'OPEN' and c not in length]
-        record = bool(pending) and not other_open and {seg.from_point_id, seg.to_point_id} <= confirmed
+        # A navigation bridge that differs from the route book is always confirmed by a person.
+        record = bool(pending) and not other_open and {seg.from_point_id, seg.to_point_id} <= confirmed \
+            and not any(r.get('bridged') for r in pending)
         for r in pending:
             r['status'] = 'RECORDED' if record else 'REVIEW'
         if pending:
@@ -336,7 +338,8 @@ def distance_rows(moves, per_road):
         rows.append(dict(road=road['road'], distance_raw=[m['dist'] for m in group], expected_m=expected,
                          matched_m=matched, deviation_m=delta, step_seqs=road['step_seqs'],
                          tolerance_m=TOLERANCE_M, source_precision_m=[source_precision_m(m['dist']) for m in group],
-                         status='NORMAL' if abs(delta) <= TOLERANCE_M else 'REVIEW'))
+                         status='NORMAL' if abs(delta) <= TOLERANCE_M else 'REVIEW',
+                         **({'bridged': True} if road.get('bridged') else {})))
     return rows
 
 
@@ -381,7 +384,7 @@ def check_run(roads, data, inputs):
             results[sid] = dict(state='CONFLICT', conflicts=found + [item])
             continue
         res = dict(geometry=seg['coordinates'], road_sequence=seg.get('road_sequence'),
-                   distance_m=seg.get('distance_m'), dir_notes=seg.get('dir_notes'))
+                   distance_m=seg.get('distance_m'), dir_notes=seg.get('dir_notes'), bridge=seg.get('bridge'))
         book = [m['dist_m'] for m in inp['moves']]
         complete = bool(book) and all(d is not None for d in book)
         res['route_book_m'] = round(sum(book), 1) if complete else None
@@ -395,7 +398,8 @@ def check_run(roads, data, inputs):
             res['per_road'] = distance_rows(inp['moves'], seg['per_road'])
             pending = [r for r in res['per_road'] if r['status'] != 'NORMAL']
             res['distance_state'] = 'REVIEW' if pending else 'NORMAL'
-            if pending and not found and {inp['from_stop'], inp['to_stop']} <= set(data['confirmed']):
+            if pending and not found and not any(r.get('bridged') for r in pending) \
+                    and {inp['from_stop'], inp['to_stop']} <= set(data['confirmed']):
                 # Both stops were confirmed by a person and the roads, order, directions and turns matched:
                 # the length difference is recorded with both values, not a second confirmation.
                 # With an end only automatically normal it stays listed: a length difference helps find
@@ -583,7 +587,7 @@ def run_once(engine, roads_factory, network=None):
             edges = dict(status='checked' if res['state'] in ('PASSED', 'CONFLICT') else 'not_checked',
                          road_sequence=res.get('road_sequence'), distance_m=res.get('distance_m'),
                          route_book_m=res.get('route_book_m'), per_road=res.get('per_road'), distance_state=res.get('distance_state'), turns_verified=False, error=res.get('error'),
-                         dir_notes=res.get('dir_notes'))
+                         dir_notes=res.get('dir_notes'), bridge=res.get('bridge'))
             values = dict(check_state=res['state'], input_revision=job.input_revision,
                           input_hash=inputs[sid]['hash'], network_version=inputs[sid]['network'],
                           profile_version=f"{v.body_group_confirmed}:{inputs[sid]['u_turn']}",

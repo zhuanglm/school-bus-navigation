@@ -213,16 +213,18 @@ class PerRoadDistanceTest(RegressionCase, unittest.TestCase):
 class SegmentReasonTest(RegressionCase, unittest.TestCase):
     """A segment the map cannot route says why, naming the route-book road the map lacks."""
 
-    def test_missing_road_is_named(self):
+    def test_a_road_missing_from_the_map_is_bridged_and_named(self):
         self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100),
                                         move(3, 'Left', 'NOWHERE LANE', 'NW', 50), stop(2, 4, '')])
         self.pin(0, A, 'a')
         self.pin(1, C, 'b')
         self.drain()
-        [issue] = [json.loads(c.detail_json) for c in self.open('MISSING_ROAD')]
-        self.assertEqual((issue['reason'], issue['road']), ('missing_road_instructions', 'NOWHERE LANE'))
-        self.assertEqual([i['detail'].get('road') for i in self.view()['issues'] if i['kind'] == 'MISSING_ROAD'],
-                         ['NOWHERE LANE'])
+        # The map has no NOWHERE LANE: navigation bridges the leg, the road is named, and the length decides.
+        [segment] = self.view()['run']['map']['segments']
+        self.assertEqual(segment['bridge']['skipped'], ['EXAMPLE RD', 'NOWHERE LANE'])
+        [issue] = [json.loads(c.detail_json) for c in self.open('DISTANCE_MISMATCH')]   # 200 m against 150 m
+        self.assertTrue(issue['roads'][0]['bridged'])
+        self.assertEqual(self.open('MISSING_ROAD'), [])
 
     def test_a_direction_that_does_not_fit_the_map_is_shown_with_what_the_map_has(self):
         self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'SW', 200), stop(2, 3, '')])
@@ -310,6 +312,48 @@ class SegmentReasonTest(RegressionCase, unittest.TestCase):
         out = roads.explain_leg(31, 3, ['EXAMPLE ROAD'], [move(2, 'Continue', 'EXAMPLE RD', 'NE', 100)])
         self.assertEqual((out['free_path'], out['start_on_first_road'], out['first_road']),
                          (False, False, 'EXAMPLE RD'))
+
+
+class NavigationBridgeTest(RegressionCase, unittest.TestCase):
+    """Where the route book cannot be followed on the map, navigation bridges the gap and the length decides."""
+
+    def use_map(self, detour_m):
+        # Example Road is one-way NE, but the route book drives it SW: only a side lane connects C back to A.
+        mid = offset(B, detour_m, 315)
+        nodes = [dict(type='node', id=i, lon=p[0], lat=p[1]) for i, p in ((1, A), (2, B), (3, C), (4, mid))]
+        ways = [dict(type='way', id=10, nodes=[1, 2, 3], tags=dict(name='Example Road', highway='residential',
+                                                                    oneway='yes')),
+                dict(type='way', id=11, nodes=[3, 4, 1], tags=dict(name='Side Lane', highway='residential'))]
+        Path(self.maps.name, 'osm-roads.json').write_text(json.dumps(dict(elements=nodes + ways)))
+        self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'SW', 200), stop(2, 3, '')])
+        self.pin(0, C, 'a')
+        self.pin(1, A, 'b')
+        self.drain()
+        [segment] = self.view()['run']['map']['segments']
+        return segment
+
+    def test_a_bridge_within_30_m_of_the_route_book_passes_and_is_shown(self):
+        segment = self.use_map(20)                                      # lane 2 x 102 m against 200 m
+        self.assertEqual((segment['check_state'], segment['distance_state']), ('PASSED', 'NORMAL'))
+        bridge = segment['bridge']
+        self.assertEqual((bridge['skipped'], bridge['resume'], bridge['roads']), (['EXAMPLE RD'], None, ['SIDE LANE']))
+        self.assertLess(abs(bridge['deviation_m']), 30)
+        self.assertGreater(len(bridge['coordinates']), 2)
+        self.assertTrue(segment['per_road'][0]['bridged'])
+        self.assertEqual([c.kind for c in self.open() if c.blocking], [])
+
+    def test_a_bridge_off_by_more_than_30_m_is_one_click_to_confirm(self):
+        segment = self.use_map(60)                                      # lane 2 x 117 m against 200 m
+        self.assertEqual(segment['check_state'], 'CONFLICT')
+        [c] = self.open('DISTANCE_MISMATCH')                            # both ends confirmed: still listed
+        self.assertTrue(json.loads(c.detail_json)['roads'][0]['bridged'])
+        accept_conflict(self.engine, 'tester', self.version, c.id, self.revision(), 'ok', {})
+        self.assertEqual([x for x in self.open() if x.blocking], [])
+
+    def test_a_long_detour_is_not_bridged(self):
+        segment = self.use_map(400)                                     # lane 2 x 412 m: beyond 1.5 x 200 + 200
+        self.assertIsNone(segment['bridge'])
+        self.assertEqual([c.kind for c in self.open() if c.blocking], ['DISCONNECTED'])
 
 
 class SchoolDepartureTest(unittest.TestCase):

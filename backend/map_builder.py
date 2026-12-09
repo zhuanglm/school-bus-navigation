@@ -1,5 +1,6 @@
 """Local OSM candidate matching. No rider data or home address leaves the server."""
 import collections
+import heapq
 import json
 import math
 import os
@@ -417,6 +418,108 @@ class RoadMap:
                                  algorithm_version='school-whole-departure-candidate-1',
                                  basis='Route-book road sequence, explicit turns and DIR from the school to the next stop; campus distance walked back from the exit junction. Per-road distance differences remain unresolved review evidence.')
 
+    BRIDGE_MAX_M=2000
+
+    def free_route(self,start,end,max_states=200000):
+        """Shortest drivable route on the whole map (one-way respected, any road name). Never a straight line."""
+        queue=[(0.0,start)];best={start:0.0};prev={};visited=0
+        while queue:
+            cost,node=heapq.heappop(queue)
+            if cost!=best[node]:continue
+            if node==end:
+                seq=[]
+                while node!=start:
+                    old,edge=prev[node];seq.append(edge);node=old
+                seq.reverse();return seq
+            visited+=1
+            if visited>max_states:raise ValueError('search_limit')
+            for nxt,dist,name,coords in self.edges[node]:
+                if name.startswith('__SCHOOL_ACCESS_'):continue  # duplicate of the underlying ways
+                total=cost+dist
+                if total<best.get(nxt,float('inf')):
+                    best[nxt]=total;prev[nxt]=(node,(node,nxt,dist,name,coords));heapq.heappush(queue,(total,nxt))
+        raise ValueError('ordered_path_not_found')
+
+    def bridge_leg(self,start,end,allowed,moves,incoming=None):
+        """Keep a leg connected where the route book cannot be followed on the map.
+
+        The longest start of the leg that follows the route book (roads, DIR, turns) and the longest end
+        that does are kept; only the roads in between are routed by navigation on the whole map. The
+        bridge is measured against the route-book lengths of the roads it replaces and is never longer
+        than 1.5 x those plus 200 m, nor 2 km. Returns None when no bridge fits.
+        """
+        key=lambda m:self.road(m.get('road',''))or'__MISSING__'+norm(m.get('road',''))
+        stage=[];entry=[]
+        for move in moves:
+            if not entry or key(move)!=key(entry[-1]):entry.append(move)
+            stage.append(len(entry)-1)
+        if len(entry)!=len(allowed) or any(m.get('dist_m') is None for m in moves):return None
+        label=lambda i:entry[i].get('road')
+        def junctions(i):return sorted(self.roads.get(allowed[i],set())&self.roads.get(allowed[i+1],set()))
+        prefixes=[]  # (last stage kept, end node, edges)
+        for i in range(len(allowed)-2,-1,-1):
+            part=[m for m,k in zip(moves,stage) if k<=i]
+            for x in junctions(i):
+                try:_,_,edges=self.path(start,x,allowed[:i+1],moves=part,incoming=incoming,include_edges=True)
+                except ValueError:continue
+                prefixes.append((i,x,edges))
+            if prefixes:break
+        prefixes=prefixes or [(-1,start,[])]
+        found=[]
+        for i,x,head in prefixes:
+            for j in range(i+2,len(allowed)+1):
+                skipped=[m for m,k in zip(moves,stage) if i<k<j]
+                expected=sum(m['dist_m'] for m in skipped)
+                if j==len(allowed):ends=[(end,[])]
+                else:
+                    ends=[]
+                    part=[m for m,k in zip(moves,stage) if k>=j]
+                    for y in junctions(j-1):
+                        try:_,_,tail=self.path(y,end,allowed[j:],moves=part,include_edges=True)
+                        except ValueError:continue
+                        ends.append((y,tail))
+                for y,tail in ends:
+                    if y==x:continue
+                    try:middle=self.free_route(x,y)
+                    except ValueError:continue
+                    length=sum(e[2] for e in middle)
+                    if length>min(self.BRIDGE_MAX_M,expected*1.5+200):continue
+                    found.append((abs(length-expected),i,j,head,middle,tail,expected,length))
+                if found:break
+            if found:break
+        if not found:return None
+        _,i,j,head,middle,tail,expected,length=min(found,key=lambda f:f[0])
+        line=[]
+        for e in head+middle+tail:line.extend(e[4] if not line else e[4][1:])
+        bridge_line=[]
+        for e in middle:bridge_line.extend(e[4] if not bridge_line else e[4][1:])
+        skipped=[m for m,k in zip(moves,stage) if i<k<j]
+        def evidence(edges,lo,hi):
+            groups=[]
+            for m,k in zip(moves,stage):
+                if lo<=k<hi:
+                    road=key(m)
+                    if not groups or groups[-1]['road']!=road:groups.append(dict(road=road,moves=[]))
+                    groups[-1]['moves'].append(m)
+            if not groups:return []
+            rows,_=self.per_road_distances(groups,edges)
+            return rows
+        head_rows=evidence(head,0,i+1);tail_rows=evidence(tail,j,len(allowed))
+        if head_rows is None or tail_rows is None:per_road=None
+        else:
+            per_road=head_rows+[dict(road=' / '.join(dict.fromkeys(m.get('road') for m in skipped)),bridged=True,
+                                     expected_m=round(expected,2),matched_m=round(length,2),matched_exact_m=length,
+                                     deviation_m=round(length-expected,2),direction=skipped[0].get('dir'),
+                                     step_seqs=[m.get('step_seq') for m in skipped])]+tail_rows
+        return dict(coordinates=line,distance_m=round(sum(e[2] for e in head+middle+tail),1),per_road=per_road,
+                    bridge=dict(after=label(i) if i>=0 else None,resume=label(j) if j<len(allowed) else None,
+                                skipped=list(dict.fromkeys(m.get('road') for m in skipped)),
+                                step_seqs=[m.get('step_seq') for m in skipped],expected_m=round(expected,1),
+                                bridged_m=round(length,1),deviation_m=round(length-expected,1),
+                                roads=list(dict.fromkeys(e[3] for e in middle if not e[3].startswith('__'))),
+                                coordinates=bridge_line,
+                                basis='Navigation route on the map between the last and next points the route book can be followed; vehicle restrictions not verified'))
+
     ENTRY_LOOKAHEAD_M=(50,)
 
     def entry_headings(self,a,b,road):
@@ -827,7 +930,20 @@ class RoadMap:
                 road=self.road(move.get('road',''))
                 if not road:missing=True;segment['missing_road']=move.get('road');break
                 if not allowed or allowed[-1]!=road:allowed.append(road)
-            if missing or not allowed:segment['reason']='missing_road_instructions';continue
+            if missing or not allowed:
+                segment['reason']='missing_road_instructions'
+                # A road the map does not have: bridge it by navigation between the parts that can be followed.
+                if 'node' in a and 'node' in b and moves:
+                    keys=[]
+                    for move in moves:
+                        key=self.road(move.get('road',''))or'__MISSING__'+norm(move.get('road',''))
+                        if not keys or keys[-1]!=key:keys.append(key)
+                    try:bridged=self.bridge_leg(a['node'],b['node'],keys,moves)
+                    except ValueError:bridged=None
+                    if bridged:
+                        segment.pop('reason',None)
+                        segment.update(bridged,status='road_order_candidate',road_sequence=keys,turns_verified=False,missing_road=segment.get('missing_road'))
+                continue
             previous=segments[-2] if len(segments)>1 else {}
             previous_line=previous.get('coordinates',[])
             incoming=next((point for point in reversed(previous_line[:-1]) if meters(point,previous_line[-1])>.1),None) if previous_line else None
@@ -866,6 +982,15 @@ class RoadMap:
                 segment['reason']=str(error)
                 try:segment['diagnosis']=self.explain_leg(a['node'],b['node'],allowed,moves)
                 except Exception:pass  # an explanation is a help only; the segment stays unrouted either way
+                # Only where the route-book roads themselves do not connect on the map. When they connect but a
+                # DIR or turn does not fit, that is a route error for a person, never bridged around.
+                bridged=None
+                if segment.get('diagnosis',{}).get('free_path') is False:
+                    try:bridged=self.bridge_leg(a['node'],b['node'],allowed,moves,incoming)
+                    except ValueError:bridged=None
+                if bridged:
+                    segment.pop('reason',None)
+                    segment.update(bridged,status='road_order_candidate',road_sequence=allowed,turns_verified=False)
         for stop in run['stops']:
             comparison=stop['map'].get('location_comparison')
             if comparison and comparison.get('distance_m') is not None:

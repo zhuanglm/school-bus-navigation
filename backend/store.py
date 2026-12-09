@@ -736,7 +736,7 @@ def version_view(engine, actor_login, version_id):
                         status=edges.get('status') or 'unresolved', check_state=seg.check_state,
                         check_current=seg.input_hash is not None and seg.input_hash == inputs[seg.id]['hash'],
                         route_book_m=edges.get('route_book_m'), per_road=edges.get('per_road'),
-                        distance_state=edges.get('distance_state'), dir_notes=edges.get('dir_notes'),
+                        distance_state=edges.get('distance_state'), dir_notes=edges.get('dir_notes'), bridge=edges.get('bridge'),
                         road_sequence=edges.get('road_sequence'), distance_m=edges.get('distance_m'),
                         turns_verified=False)
             if seg.geometry_json:
