@@ -37,6 +37,23 @@ class StoreError(Exception):
         self.code, self.status, self.extra = code, status, extra
 
 
+# Where something sits in the PDF (pages) and parser diagnostics are not route content: the same Run printed
+# in another route book, or parsed by a newer parser, must still count as the same.
+_LAYOUT_KEYS = frozenset(('map', 'vehicle', 'status', 'page', 'page_start', 'parser_issue_count', 'checks'))
+
+
+def _without_layout(value):
+    if isinstance(value, dict):
+        return {k: _without_layout(v) for k, v in value.items() if k not in _LAYOUT_KEYS}
+    if isinstance(value, list):
+        return [_without_layout(v) for v in value]
+    return value
+
+
+def source_content_hash(header, run):
+    return canonical_hash(dict(header=header, run=_without_layout(run)))
+
+
 def canonical_hash(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
                                      separators=(',', ':')).encode()).hexdigest()
@@ -221,8 +238,7 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
     trip_id = trip.id if trip else new_id()
     if not trip:
         conn.execute(trips.insert().values(id=trip_id, created_by=actor, created_at=utcnow(), **identity))
-    source_hash = canonical_hash(dict(header=header, run={k: v for k, v in run.items()
-                                                          if k not in ('map', 'vehicle', 'status')}))
+    source_hash = source_content_hash(header, run)
     # Same source content as one of this actor's open drafts: restore it rather
     # than creating a second draft that would ignore saved calibration.
     same = conn.execute(select(trip_versions).where(
@@ -233,9 +249,13 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
         conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
                      .values(workspace_version_id=same.id, outcome='DRAFT'))
         return _receipt(conn, same, run_row, 'RESTORED')
+    # Same content as the version in use or an approved one waiting for its date: reuse it. A PDF cannot tell
+    # whether it is older or newer, so matching a superseded or withdrawn version is never reused: the upload is
+    # compared with the current baseline below and the person chooses; the match is shown as a fact only.
     frozen = conn.execute(select(trip_versions).where(
         trip_versions.c.trip_id == trip_id, trip_versions.c.source_semantic_hash == source_hash,
-        trip_versions.c.content_state == 'FROZEN')).first()
+        trip_versions.c.content_state == 'FROZEN',
+        trip_versions.c.lifecycle_state.in_(('ACTIVE', 'PENDING_EFFECTIVE')))).first()
     if frozen:
         # Calibrated frozen result already exists: reuse, never overwrite it.
         conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
@@ -271,6 +291,12 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
         from .run_diff import diff as run_diff
         differences, pairs = run_diff(conn, baseline, json.loads(baseline.header_json or '{}'), run, cipher)
         differences.update(baseline=kind, baseline_version_id=baseline.id)
+        earlier = conn.execute(select(trip_versions.c.version_no, trip_versions.c.lifecycle_state).where(
+            trip_versions.c.trip_id == trip_id, trip_versions.c.source_semantic_hash == source_hash,
+            trip_versions.c.content_state == 'FROZEN', trip_versions.c.id != baseline.id)
+            .order_by(trip_versions.c.version_no.desc())).first()
+        if earlier:  # a fact to help the choice, not a judgement that the PDF is old
+            differences['same_as'] = dict(version_no=earlier.version_no, lifecycle_state=earlier.lifecycle_state)
         if decision is None:
             return dict(outcome='NEEDS_DECISION', upload_run_id=run_row.id, run_index=run_row.run_index,
                         trip_id=trip_id, version_id=None, differences=differences)

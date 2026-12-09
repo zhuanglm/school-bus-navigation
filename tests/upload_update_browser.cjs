@@ -32,6 +32,13 @@ const fixture={outcome:'NEEDS_DECISION',version_id:null,differences:{active_vers
   assert.equal(await page.$$('.run-save a').then(a=>a.length),0);
   await page.click('.run-save button');await page.waitForSelector('.run-save a');
   assert.deepEqual(decisions,[[null,null],['UPDATE','v1'],[null,null]]);
+  // An identical approved version is reused: the link opens it as approved, not as stops to confirm.
+  const reuse=await browser.newPage({viewport:{width:1280,height:900}});reuse.on('pageerror',e=>errors.push(e.message));
+  await reuse.route('**/runs/*/save',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({outcome:'REUSED_FROZEN',version_id:'v1',content_state:'FROZEN',lifecycle_state:'ACTIVE'})}));
+  await reuse.goto(`${base}/`);await reuse.waitForSelector('#authority option',{state:'attached'});
+  await reuse.setInputFiles('#file',pdf);await reuse.click('#submit');await reuse.waitForSelector('.run-save button',{timeout:20000});
+  await reuse.click('.run-save button');await reuse.waitForSelector('.run-save a');
+  assert.equal((await reuse.textContent('.run-save a')).trim(),'打开已批准的路线');
   assert.deepEqual(errors,[]);
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1);});

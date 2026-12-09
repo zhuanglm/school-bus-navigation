@@ -601,7 +601,7 @@ class RouteUpdateTest(RegressionCase, unittest.TestCase):
     """PRD 6.0 / 6.3: an upload that changes a route in use lists the differences; the person keeps or updates."""
 
     def upload(self, job_id, key, time2='7:05 AM', students2=0, decision=None, names2=None, time1='7:00 AM',
-               run_id='SYN.950', login='tester', seen=None):
+               run_id='SYN.950', login='tester', seen=None, extra=None):
         from prototype.road_geometry import meters
         stops = [dict(seq=1, name='MAIN AT FIRST', raw='MAIN AT FIRST', time=time1, students=[],
                       map=dict(status='intersection_candidate', coordinates=A, reference_coordinates=at_distance(A, 10, 0))),
@@ -610,7 +610,7 @@ class RouteUpdateTest(RegressionCase, unittest.TestCase):
                                 for n in (names2 or ['Example, Fictional'] * students2)],
                       map=dict(status='intersection_candidate', coordinates=B, reference_coordinates=at_distance(B, 10, 0)))]
         steps = [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', meters(A, B)), stop(2, 3, '')]
-        run = dict(run=run_id, description='AM', steps=steps, stops=stops, checks=dict(ok=True))
+        run = {**dict(run=run_id, description='AM', steps=steps, stops=stops, checks=dict(ok=True)), **(extra or {})}
         job = dict(owner=login, sha256=job_id[-1] * 64, size=1, result=dict(
             upload_context=dict(authority=dict(code='OSTA'), operator=dict(code='VOYAGO')),
             header=dict(route='V99'), runs=[run], generated=[], schema_version='test'))
@@ -722,6 +722,30 @@ class RouteUpdateTest(RegressionCase, unittest.TestCase):
         self.assertEqual(draft.base_version_id, made['version_id'])
         with self.assertRaises(StoreError):
             self.upload('job-2', 'b-none', time2='7:09 AM', decision='KEEP', seen='')
+
+    def test_same_route_printed_elsewhere_in_a_route_book_is_still_the_same(self):
+        moved = self.upload('job-2', 'b', extra=dict(page_start=7, parser_issue_count=3, checks=dict(ok=False)))
+        self.assertEqual((moved['outcome'], moved['version_id']), ('REUSED_FROZEN', self.active))
+        from backend.store import source_content_hash
+        stops = [dict(seq=1, raw='X', page=4)]
+        self.assertEqual(source_content_hash({}, dict(stops=stops, page_start=4)),
+                         source_content_hash({}, dict(stops=[dict(seq=1, raw='X', page=9)], page_start=9)))
+        self.assertNotEqual(source_content_hash({}, dict(stops=stops)),
+                            source_content_hash({}, dict(stops=[dict(seq=1, raw='Y', page=4)])))
+
+    def test_matching_a_superseded_version_is_compared_not_reused(self):
+        made = self.upload('job-2', 'b', time2='7:06 AM', decision='UPDATE')
+        self.version = made['version_id']
+        self.drain()
+        approve(self.engine, 'tester', self.version, self.revision(), 'go2',
+                dict(expected_active_version_id=self.active))
+        old = self.upload('job-3', 'c')                                       # same content as version 1
+        self.assertEqual(old['outcome'], 'NEEDS_DECISION')
+        d = old['differences']
+        self.assertEqual((d['baseline'], d['baseline_version_id']), ('ACTIVE', made['version_id']))
+        self.assertEqual(d['same_as'], dict(version_no=1, lifecycle_state='SUPERSEDED'))
+        kept = self.upload('job-3', 'c2', decision='KEEP')
+        self.assertEqual((kept['outcome'], kept['version_id']), ('KEPT', made['version_id']))
 
     def test_keep_leaves_the_version_in_use_untouched(self):
         self.upload('job-2', 'b', time2='7:09 AM')
