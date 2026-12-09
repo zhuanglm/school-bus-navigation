@@ -236,23 +236,39 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
         conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
                      .values(resolved_version_id=frozen.id, outcome='REUSED'))
         return _receipt(conn, frozen, run_row, 'REUSED_FROZEN')
-    # Update of a route already in use (PRD 6.0 / 6.3): list the differences first; nothing is created until
-    # the person keeps the version in use or updates it with this upload.
+    # Update of an existing route (PRD 6.0 / 6.3): list the differences first; nothing is created until the
+    # person keeps the baseline or updates it with this upload. Baseline, in order: the version in use; else an
+    # approved version waiting for its date; else this person's own latest draft. Other people's unpublished
+    # drafts are never a baseline and never shown.
     active = conn.execute(select(trip_versions).where(trip_versions.c.trip_id == trip_id,
                                                       trip_versions.c.lifecycle_state == 'ACTIVE')).first()
+    baseline, kind = active, 'ACTIVE'
+    if baseline is None:
+        baseline, kind = conn.execute(select(trip_versions).where(
+            trip_versions.c.trip_id == trip_id, trip_versions.c.lifecycle_state == 'PENDING_EFFECTIVE')
+            .order_by(trip_versions.c.version_no.desc())).first(), 'PENDING_EFFECTIVE'
+    if baseline is None:
+        baseline, kind = conn.execute(select(trip_versions).where(
+            trip_versions.c.trip_id == trip_id, trip_versions.c.created_by == actor,
+            trip_versions.c.content_state == 'DRAFT').order_by(trip_versions.c.version_no.desc())).first(), 'OWN_DRAFT'
     pairs = []
-    if active is not None:
+    if baseline is not None:
         from .run_diff import diff as run_diff
-        differences, pairs = run_diff(conn, active, json.loads(active.header_json or '{}'), run)
+        differences, pairs = run_diff(conn, baseline, json.loads(baseline.header_json or '{}'), run, cipher)
+        differences['baseline'] = kind
         if decision is None:
             return dict(outcome='NEEDS_DECISION', upload_run_id=run_row.id, run_index=run_row.run_index,
                         trip_id=trip_id, version_id=None, differences=differences)
         if decision == 'KEEP':
+            _audit(conn, actor, 'UPDATE_DECLINED', 'trip_version', baseline.id, baseline.id, operation,
+                   upload_run=run_row.id, baseline=kind)
+            if kind == 'OWN_DRAFT':  # keep working on the earlier draft
+                conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
+                             .values(workspace_version_id=baseline.id, outcome='DRAFT'))
+                return _receipt(conn, baseline, run_row, 'KEPT')
             conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
-                         .values(resolved_version_id=active.id, outcome='REUSED'))
-            _audit(conn, actor, 'UPDATE_DECLINED', 'trip_version', active.id, active.id, operation,
-                   upload_run=run_row.id)
-            return _receipt(conn, active, run_row, 'KEPT')
+                         .values(resolved_version_id=baseline.id, outcome='REUSED'))
+            return _receipt(conn, baseline, run_row, 'KEPT')
     version_no = (conn.execute(select(func.max(trip_versions.c.version_no))
                                .where(trip_versions.c.trip_id == trip_id)).scalar() or 0) + 1
     base = conn.execute(select(trip_versions.c.id).where(trip_versions.c.trip_id == trip_id,
@@ -273,7 +289,7 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
         else 'user_confirmed_per_run', created_by=actor, created_at=now, saved_by=actor, saved_at=now))
     _write_content(conn, cipher, version, authority, run, parsed)
     if pairs:
-        _carry_unchanged(conn, version, active, pairs)
+        _carry_unchanged(conn, version, baseline, pairs)
     from .location_library import apply as offer_library  # library first: shown before map and inference
     offer_library(conn, version)
     conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)

@@ -600,19 +600,21 @@ class LocationLibraryTest(RegressionCase, unittest.TestCase):
 class RouteUpdateTest(RegressionCase, unittest.TestCase):
     """PRD 6.0 / 6.3: an upload that changes a route in use lists the differences; the person keeps or updates."""
 
-    def upload(self, job_id, key, time2='7:05 AM', students2=0, decision=None):
+    def upload(self, job_id, key, time2='7:05 AM', students2=0, decision=None, names2=None, time1='7:00 AM',
+               run_id='SYN.950', login='tester'):
         from prototype.road_geometry import meters
-        stops = [dict(seq=1, name='MAIN AT FIRST', raw='MAIN AT FIRST', time='7:00 AM', students=[],
+        stops = [dict(seq=1, name='MAIN AT FIRST', raw='MAIN AT FIRST', time=time1, students=[],
                       map=dict(status='intersection_candidate', coordinates=A, reference_coordinates=at_distance(A, 10, 0))),
                  dict(seq=2, name='MAIN AT SECOND', raw='MAIN AT SECOND', time=time2,
-                      students=[dict(name='Example, Fictional', grade='JK', flags=['met_at_bus'], notes=[])] * students2,
+                      students=[dict(name=n, grade='JK', flags=['met_at_bus'], notes=[])
+                                for n in (names2 or ['Example, Fictional'] * students2)],
                       map=dict(status='intersection_candidate', coordinates=B, reference_coordinates=at_distance(B, 10, 0)))]
         steps = [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', meters(A, B)), stop(2, 3, '')]
-        run = dict(run='SYN.950', description='AM', steps=steps, stops=stops, checks=dict(ok=True))
-        job = dict(owner='tester', sha256=job_id[-1] * 64, size=1, result=dict(
+        run = dict(run=run_id, description='AM', steps=steps, stops=stops, checks=dict(ok=True))
+        job = dict(owner=login, sha256=job_id[-1] * 64, size=1, result=dict(
             upload_context=dict(authority=dict(code='OSTA'), operator=dict(code='VOYAGO')),
             header=dict(route='V99'), runs=[run], generated=[], schema_version='test'))
-        return save_run(self.engine, self.cipher, 'tester', job_id, 0, key,
+        return save_run(self.engine, self.cipher, login, job_id, 0, key,
                         dict(body_group='BIG_YELLOW', decision=decision), job)
 
     def versions(self):
@@ -646,6 +648,50 @@ class RouteUpdateTest(RegressionCase, unittest.TestCase):
         self.assertEqual((changed['old']['time'], changed['new']['time']), ('7:05 AM', '7:09 AM'))
         self.assertEqual(changed['new']['students'], dict(total=2, met_at_bus=dict(JK=2, SK=0, OTHER=0)))
         self.assertNotIn('Fictional', json.dumps(shown))       # counts only, never names
+
+    def test_same_count_but_different_riders_is_flagged_without_saying_who(self):
+        base = self.upload('job-2', 'b', names2=['Example, Fictional'])          # baseline rider
+        made = self.upload('job-2', 'b2', names2=['Example, Fictional'], decision='UPDATE')
+        self.version = made['version_id']
+        self.assertEqual(base['outcome'], 'NEEDS_DECISION')
+        shown = self.upload('job-3', 'c', names2=['Other, Synthetic'])
+        self.assertEqual(shown['differences']['baseline'], 'ACTIVE')
+        changed = next(r for r in shown['differences']['stops'] if r['status'] == 'changed')
+        self.assertIn('students', changed['changes'])                               # 0 -> 1 against version 1
+        self.assertNotIn('Synthetic', json.dumps(shown))
+        from backend.run_diff import diff as run_diff
+        with self.engine.connect() as conn:
+            draft = conn.execute(select(trip_versions).where(trip_versions.c.id == made['version_id'])).first()
+            run = dict(run='SYN.950', steps=[stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 1), stop(2, 3, '')],
+                       stops=[dict(seq=1, raw='MAIN AT FIRST', time='7:00 AM', students=[]),
+                              dict(seq=2, raw='MAIN AT SECOND', time='7:05 AM',
+                                   students=[dict(name='Other, Synthetic', grade='JK', flags=['met_at_bus'], notes=[])])])
+            out, _ = run_diff(conn, draft, {}, run, self.cipher)
+        second = out['stops'][1]
+        self.assertEqual(second['changes'][:1], ['student_list'])                   # same count, other rider
+        self.assertNotIn('Synthetic', json.dumps(out))
+
+    def test_a_time_change_keeps_the_confirmed_position(self):
+        self.upload('job-2', 'b', time1='7:01 AM')
+        made = self.upload('job-2', 'b2', time1='7:01 AM', decision='UPDATE')
+        self.version = made['version_id']
+        self.drain()
+        first = self.view()['run']['stops'][0]['review']
+        self.assertEqual(first['auto']['reason'], 'unchanged_from_active')
+
+    def test_own_draft_is_the_baseline_when_nothing_is_published_and_others_drafts_are_not(self):
+        from backend.db import new_id as nid, utcnow as now
+        from backend.db.schema import users
+        with write_tx(self.engine) as conn:
+            conn.execute(users.insert().values(id=nid(), login='someone', created_at=now()))
+        theirs = self.upload('job-4', 'd', run_id='SYN.960', login='someone')
+        self.assertEqual(theirs['outcome'], 'CREATED')
+        mine = self.upload('job-5', 'e', run_id='SYN.960')
+        self.assertEqual(mine['outcome'], 'CREATED')                                # their draft is not shown
+        again = self.upload('job-6', 'f', run_id='SYN.960', time2='7:30 AM')
+        self.assertEqual((again['outcome'], again['differences']['baseline']), ('NEEDS_DECISION', 'OWN_DRAFT'))
+        kept = self.upload('job-6', 'f2', run_id='SYN.960', time2='7:30 AM', decision='KEEP')
+        self.assertEqual((kept['outcome'], kept['version_id']), ('KEPT', mine['version_id']))
 
     def test_keep_leaves_the_version_in_use_untouched(self):
         self.upload('job-2', 'b', time2='7:09 AM')

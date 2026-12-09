@@ -10,9 +10,10 @@ import re
 
 from sqlalchemy import select
 
-from .db.schema import version_moves, version_points, version_steps, version_stops, version_students
+from .db.schema import (schools, version_moves, version_points, version_steps, version_stops, version_student_notes,
+                        version_students)
 from .location_library import match_key, normalise
-from .student_view import parsed_summary, summary as student_summary
+from .student_view import MET_AT_BUS, PATROL, parsed_summary, summary as student_summary
 
 HEADER_FIELDS = ('description', 'frequency', 'h_stops', 'h_riders', 'h_start', 'h_end', 'h_distance', 'schools')
 
@@ -30,7 +31,19 @@ def _shape(stops, legs):
     return out
 
 
-def old_side(conn, version_id):
+def _who(name, grade, school):
+    return (normalise(name), (grade or '').strip().upper(), (school or '').strip().upper())
+
+
+def _students_key(items):
+    """Compared on the server only: who rides (name, grade, school) and their arrangements (marks, notes).
+
+    Only the result of the comparison leaves the server, never the values (PRD 11).
+    """
+    return (sorted(i[0] for i in items), sorted(i for i in items))
+
+
+def old_side(conn, version_id, cipher=None):
     rows = conn.execute(select(version_steps.c.kind, version_steps.c.step_seq, version_stops.c.stop_seq,
                                version_stops.c.id.label('stop_id'), version_stops.c.name_raw,
                                version_stops.c.base_name, version_stops.c.corner, version_stops.c.planned_time_raw,
@@ -40,10 +53,22 @@ def old_side(conn, version_id):
                         .outerjoin(version_stops, version_stops.c.step_id == version_steps.c.id)
                         .outerjoin(version_moves, version_moves.c.step_id == version_steps.c.id)
                         .where(version_steps.c.version_id == version_id).order_by(version_steps.c.step_seq)).all()
-    students = {}
-    for r in conn.execute(select(version_students.c.stop_id, version_students.c.grade, version_students.c.curbside)
+    students, people = {}, {}
+    notes = {n.student_id: n for n in conn.execute(select(version_student_notes).where(
+        version_student_notes.c.version_id == version_id))} if cipher else {}
+    for r in conn.execute(select(version_students, schools.c.code.label('school_code'))
+                          .outerjoin(schools, schools.c.id == version_students.c.school_id)
                           .where(version_students.c.version_id == version_id)):
         students.setdefault(r.stop_id, []).append((r.grade, r.curbside))
+        if cipher is not None:
+            person = cipher.decrypt_json(r.enc_payload, cipher.context('version_students', 'enc_payload', r.id,
+                                                                       version_id))
+            note = notes.get(r.id)
+            body = cipher.decrypt_json(note.enc_note, cipher.context('version_student_notes', 'enc_note', note.id,
+                                                                     version_id)) if note else {}
+            people.setdefault(r.stop_id, []).append((_who(person.get('name'), r.grade, r.school_code),
+                                                     bool(r.curbside), bool(r.patrol),
+                                                     tuple(body.get('notes') or [])))
     points = {p.stop_id: p for p in conn.execute(select(version_points).where(
         version_points.c.version_id == version_id, version_points.c.stop_id.is_not(None)))}
     stops, legs, leg = [], [], []
@@ -55,6 +80,7 @@ def old_side(conn, version_id):
         leg = []
         stops.append(dict(seq=r.stop_seq, name=r.name_raw, key=match_key(r.name_raw, r.corner),
                           time=r.planned_time_raw, students=student_summary(students.get(r.stop_id, [])),
+                          people=_students_key(people.get(r.stop_id, [])) if cipher is not None else None,
                           point=points.get(r.stop_id)))
     legs.append(leg)
     return _shape(stops, legs)
@@ -71,8 +97,12 @@ def new_side(run):
         legs.append(leg)
         leg = []
         name = s.get('raw') or s.get('name') or ''
+        flags = lambda st, marks: any(f in marks for f in st.get('flags') or [])  # noqa: E731
+        people = [(_who(st.get('name'), st.get('grade'), st.get('school')), flags(st, MET_AT_BUS), flags(st, PATROL),
+                   tuple(st.get('notes') or [])) for st in s.get('students') or []]
         stops.append(dict(seq=s.get('seq'), name=name, key=match_key(name, s.get('intersection_qualifier')),
-                          time=s.get('time'), students=parsed_summary(s.get('students'))))
+                          time=s.get('time'), students=parsed_summary(s.get('students')),
+                          people=_students_key(people)))
     legs.append(leg)
     return _shape(stops, legs)
 
@@ -81,21 +111,28 @@ def _public(stop):
     return dict(seq=stop['seq'], name=stop['name'], time=stop['time'], students=stop['students'])
 
 
-def diff(conn, active, header_old, run):
-    """The difference list shown before the person keeps the version in use or updates it."""
-    old, new = old_side(conn, active.id), new_side(run)
+def diff(conn, active, header_old, run, cipher=None):
+    """The difference list shown before the person keeps the baseline or updates it.
+
+    Pairs come back with a flag: same place (name, corner, roads before and after), which is what lets an
+    update draft keep the position a person confirmed. Time or student changes do not move a stop.
+    """
+    old, new = old_side(conn, active.id, cipher), new_side(run)
     rows, pairs = [], []
     matcher = difflib.SequenceMatcher(a=[s['key'] for s in old], b=[s['key'] for s in new], autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == 'equal':
             for a, b in zip(old[i1:i2], new[j1:j2]):
                 changes = [field for field in ('time', 'students') if a[field] != b[field]]
+                if 'students' not in changes and a['people'] is not None and a['people'] != b['people']:
+                    # Same counts, different riders or arrangements: say so without saying who or what.
+                    changes.append('student_list' if a['people'][0] != b['people'][0] else 'student_details')
                 if a['before'] != b['before']:
                     changes.append('roads_before')
                 rows.append(dict(status='changed' if changes else 'same', changes=changes, old=_public(a),
                                  new=_public(b), roads_before=dict(old=a['before'], new=b['before'])
                                  if 'roads_before' in changes else None))
-                pairs.append((a, b, not changes and a['after'] == b['after']))
+                pairs.append((a, b, a['before'] == b['before'] and a['after'] == b['after']))
             continue
         for a in old[i1:i2]:
             rows.append(dict(status='removed', changes=[], old=_public(a), new=None))
