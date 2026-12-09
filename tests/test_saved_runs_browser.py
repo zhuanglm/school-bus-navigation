@@ -47,6 +47,14 @@ class SavedRunsBrowserTest(StorageCase, unittest.TestCase):
         self.app.extensions['parse_executor'].shutdown(wait=True)
         self.drop_db()
 
+    def test_update_upload_lists_differences_then_sends_the_choice(self):
+        with tempfile.NamedTemporaryFile(suffix='.pdf', dir=self.tmp.name, delete=False) as handle:
+            handle.write(demo_pdf())
+        result = subprocess.run(['node', str(ROOT/'tests/upload_update_browser.cjs'),
+                                 f'http://127.0.0.1:{self.server.server_port}', handle.name],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_save_reopen_and_lazy_students(self):
         with tempfile.NamedTemporaryFile(suffix='.pdf', delete=False) as handle:
             handle.write(demo_pdf())

@@ -105,15 +105,23 @@ def plan_candidates(cands):
     when present (PRD 8.1: library, then map, then route-book inference). Otherwise
     route-book candidates, where re-derived ones replace those derived again from.
     """
+    carried = [c for c in cands if is_carried(c)]
+    if carried:  # unchanged from the version in use: the position a person confirmed there
+        return carried
     library = [c for c in cands if is_library(c)]
     if library:
         return library
     return own_candidates(cands)
 
 
+def is_carried(candidate):
+    return candidate.source_type == 'INHERITED' and \
+        json.loads(candidate.evidence_json or '{}').get('origin') == 'unchanged_from_active'
+
+
 def own_candidates(cands):
     """This Run's own route-book / map candidates, ignoring library positions."""
-    plan = [c for c in cands if not c.reference_only and not is_library(c)]
+    plan = [c for c in cands if not c.reference_only and not is_library(c) and not is_carried(c)]
     newer = [c for c in plan if json.loads(c.evidence_json or '{}').get('rederived')]
     if newer:
         latest = max(c.input_revision or 0 for c in newer)
@@ -140,6 +148,10 @@ def point_auto(point, cands, open_kinds=()):
                     candidates=[dict(id=c.id, label=c.label, position=[c.lon, c.lat]) for c in plan])
     c = plan[0]
     detail = dict(candidate_id=c.id, source=c.source_type, position=[c.lon, c.lat], tolerance_m=TOLERANCE_M)
+    if is_carried(c):
+        # Stop unchanged since the version in use, where a person confirmed this position.
+        return dict(detail, state='NORMAL', reason='unchanged_from_active',
+                    base_version_id=json.loads(c.evidence_json or '{}').get('base_version_id'))
     if is_library(c):
         # A position a person confirmed on another Run: offered first, and a person confirms it here too.
         evidence = json.loads(c.evidence_json or '{}')

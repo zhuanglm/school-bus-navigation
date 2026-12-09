@@ -309,7 +309,8 @@ def create_app(config=None):
         receipt = save_run(engine, cipher, current_login(), job_id, run_index,
                            request.headers.get('Idempotency-Key', ''),
                            dict(body_group=body.get('body_group'),
-                                wheelchair_accessible=body.get('wheelchair_accessible')), snapshot)
+                                wheelchair_accessible=body.get('wheelchair_accessible'),
+                                decision=body.get('decision')), snapshot)
         return jsonify(receipt)
 
     @app.get('/api/library')

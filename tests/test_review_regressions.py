@@ -11,7 +11,7 @@ from sqlalchemy import select
 from backend.approval import approve
 from backend.db import new_id, utcnow, write_tx
 from backend.db.schema import (conflicts, point_candidates, point_decisions, processing_jobs, version_dates, version_points,
-                               version_segments)
+                               trip_versions, version_segments)
 from backend.map_builder import RoadMap
 from backend.recheck import run_once
 from backend.review import accept_conflict, decide_point
@@ -595,6 +595,79 @@ class LocationLibraryTest(RegressionCase, unittest.TestCase):
         self.assertEqual([c for c in self.view()['run']['stops'][0]['candidates'] if c['library']], [])
         with write_tx(self.engine) as conn:
             self.assertEqual(apply(conn, 'no-such-version'), [])
+
+
+class RouteUpdateTest(RegressionCase, unittest.TestCase):
+    """PRD 6.0 / 6.3: an upload that changes a route in use lists the differences; the person keeps or updates."""
+
+    def upload(self, job_id, key, time2='7:05 AM', students2=0, decision=None):
+        from prototype.road_geometry import meters
+        stops = [dict(seq=1, name='MAIN AT FIRST', raw='MAIN AT FIRST', time='7:00 AM', students=[],
+                      map=dict(status='intersection_candidate', coordinates=A, reference_coordinates=at_distance(A, 10, 0))),
+                 dict(seq=2, name='MAIN AT SECOND', raw='MAIN AT SECOND', time=time2,
+                      students=[dict(name='Example, Fictional', grade='JK', flags=['met_at_bus'], notes=[])] * students2,
+                      map=dict(status='intersection_candidate', coordinates=B, reference_coordinates=at_distance(B, 10, 0)))]
+        steps = [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', meters(A, B)), stop(2, 3, '')]
+        run = dict(run='SYN.950', description='AM', steps=steps, stops=stops, checks=dict(ok=True))
+        job = dict(owner='tester', sha256=job_id[-1] * 64, size=1, result=dict(
+            upload_context=dict(authority=dict(code='OSTA'), operator=dict(code='VOYAGO')),
+            header=dict(route='V99'), runs=[run], generated=[], schema_version='test'))
+        return save_run(self.engine, self.cipher, 'tester', job_id, 0, key,
+                        dict(body_group='BIG_YELLOW', decision=decision), job)
+
+    def versions(self):
+        with self.engine.connect() as conn:
+            return conn.execute(select(trip_versions).order_by(trip_versions.c.version_no)).all()
+
+    def setUp(self):
+        super().setUp()
+        first = self.upload('job-1', 'a')
+        self.assertEqual(first['outcome'], 'CREATED')
+        self.version = first['version_id']
+        self.points = [s['point_id'] for s in self.view()['run']['stops']]
+        self.drain()
+        first_stop = next(c['id'] for c in self.view()['run']['stops'][0]['candidates'] if not c['reference_only'])
+        decide_point(self.engine, 'tester', self.version, self.points[0], self.revision(), 'c',
+                     dict(action='CONFIRM', candidate_id=first_stop))
+        self.drain()
+        self.assertEqual(approve(self.engine, 'tester', self.version, self.revision(), 'go', {})['lifecycle_state'],
+                         'ACTIVE')
+        self.active = self.version
+
+    def test_changes_are_listed_and_nothing_is_created_before_the_choice(self):
+        shown = self.upload('job-2', 'b', time2='7:09 AM', students2=2)
+        self.assertEqual(shown['outcome'], 'NEEDS_DECISION')
+        self.assertIsNone(shown['version_id'])
+        self.assertEqual(len(self.versions()), 1)
+        d = shown['differences']
+        self.assertEqual(d['counts'], dict(same=1, changed=1, added=0, removed=0))
+        changed = next(r for r in d['stops'] if r['status'] == 'changed')
+        self.assertEqual(changed['changes'], ['time', 'students'])
+        self.assertEqual((changed['old']['time'], changed['new']['time']), ('7:05 AM', '7:09 AM'))
+        self.assertEqual(changed['new']['students'], dict(total=2, met_at_bus=dict(JK=2, SK=0, OTHER=0)))
+        self.assertNotIn('Fictional', json.dumps(shown))       # counts only, never names
+
+    def test_keep_leaves_the_version_in_use_untouched(self):
+        self.upload('job-2', 'b', time2='7:09 AM')
+        kept = self.upload('job-2', 'b2', time2='7:09 AM', decision='KEEP')
+        self.assertEqual((kept['outcome'], kept['version_id']), ('KEPT', self.active))
+        self.assertEqual([(v.id, v.lifecycle_state) for v in self.versions()], [(self.active, 'ACTIVE')])
+
+    def test_update_creates_a_draft_and_unchanged_stops_keep_the_confirmed_position(self):
+        self.upload('job-2', 'b', time2='7:09 AM')
+        made = self.upload('job-2', 'b2', time2='7:09 AM', decision='UPDATE')
+        self.assertEqual(made['outcome'], 'CREATED')
+        draft = next(v for v in self.versions() if v.id == made['version_id'])
+        self.assertEqual((draft.base_version_id, draft.content_state), (self.active, 'DRAFT'))
+        self.version = made['version_id']
+        self.drain()
+        first, second = self.view()['run']['stops']
+        self.assertEqual((first['review']['state'], first['review']['auto']['reason']),
+                         ('AUTO_NORMAL', 'unchanged_from_active'))
+        self.assertEqual(first['location_state'], 'HAS_CANDIDATES')          # not written as a new confirmation
+        self.assertEqual(second['review']['auto']['reason'], 'within_tolerance')  # changed stop: checked afresh
+        self.assertFalse(any(c['source_type'] == 'INHERITED' for c in second['candidates']))
+        self.assertEqual(self.active, [v.id for v in self.versions() if v.lifecycle_state == 'ACTIVE'][0])
 
 
 class StructuredImportTest(RegressionCase, unittest.TestCase):

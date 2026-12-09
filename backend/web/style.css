@@ -44,3 +44,5 @@ main,.workspace,.upload,.route-map,.map-frame{min-width:0;max-width:100%}.worksp
 .review-accept{display:flex;flex-direction:column;align-items:flex-start;gap:8px;margin-top:6px}.review-accept textarea{width:100%;box-sizing:border-box}
 /* Wide screens: the map and the review content are two panes. The map stays in view; the review pane scrolls on its own. */
 @media(min-width:1100px){.review-layout{align-items:start}.review-layout>#map,.review-layout>#review{position:sticky;top:8px;max-height:calc(100vh - 16px);overflow:auto;overscroll-behavior:contain}.review-layout>#map{margin-top:0}.review-layout>#map .map-frame svg{height:max(360px,calc(100vh - 360px))}}
+/* Update of a route in use: differences before the keep / update choice (PRD 6.3). */
+.run-diff{border:1px solid #d9e3e8;border-radius:10px;padding:12px;margin:10px 0;background:#fff}.run-diff h4{margin:0 0 6px}.run-diff button{margin:6px 8px 0 0}.run-diff tr.diff-added td{background:#edf8f2}.run-diff tr.diff-removed td{background:#fff0ed}.run-diff tr.diff-changed td{background:#fff6df}.run-diff tr.diff-same td{color:#536e7c}

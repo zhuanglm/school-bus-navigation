@@ -23,15 +23,35 @@ body.onchange=()=>{r._saveKey=null;r.vehicle.body_group=body.value;r.vehicle.sou
 wc.onchange=()=>{r._saveKey=null;r.vehicle.wheelchair_accessible=({unknown:null,true:true,false:false})[wc.value];r.vehicle.source='run_override';note.textContent=t('vehicle_unsaved');};
 row.append(el('strong',t('run_vehicle')),body,el('span',t('wheelchair')),wc,note);box.append(row);box.append(saveRow(r));}
 return box;}
-function saveRow(r){const row=el('div',undefined,'run-save'),button=el('button',t('save_run')),msg=el('span',r._saveMsg?t(r._saveMsg):t('save_hint'),'hint');button.type='button';row.id='run-save-'+data.runs.indexOf(r);
+// PRD 6.0 / 6.3: a Run that updates a route in use first shows the differences; nothing is created until the
+// person keeps the version in use or updates it with this upload.
+const diffWords={zh:{title:n=>`这条路线已在使用（第 ${n} 版），本次上传有变化`,ask:'请选择：',keep:'保留原有，不更新',update:'用上传版本更新（建立更新草稿）',kept:'已保留原有版本，本次上传未生效。',counts:c=>`相同 ${c.same} · 有变化 ${c.changed} · 新增 ${c.added} · 删除 ${c.removed}`,status:{same:'相同',changed:'有变化',added:'新增',removed:'删除'},change:{time:'时间',students:'学生人数',roads_before:'到达本站的道路'},header:'路线信息变化',fields:{description:'线路说明',frequency:'运行日',h_stops:'站数',h_riders:'学生人数',h_start:'开始时间',h_end:'结束时间',h_distance:'里程',schools:'学校'},stu:s=>`${s.total} 人${(s.met_at_bus.JK||s.met_at_bus.SK||s.met_at_bus.OTHER)?`（需接车 JK ${s.met_at_bus.JK} · SK ${s.met_at_bus.SK}${s.met_at_bus.OTHER?` · 其他 ${s.met_at_bus.OTHER}`:''}）`:''}`,old:'原有',new:'上传',carry:'没有变化的站点沿用原有版本已人工确认的位置。'},
+en:{title:n=>`This route is in use (version ${n}); this upload differs`,ask:'Choose:',keep:'Keep the version in use',update:'Update with this upload (create an update draft)',kept:'The version in use was kept; this upload has no effect.',counts:c=>`same ${c.same} · changed ${c.changed} · added ${c.added} · removed ${c.removed}`,status:{same:'Same',changed:'Changed',added:'Added',removed:'Removed'},change:{time:'time',students:'students',roads_before:'roads to this stop'},header:'Route information changes',fields:{description:'description',frequency:'days',h_stops:'stops',h_riders:'students',h_start:'start',h_end:'end',h_distance:'distance',schools:'schools'},stu:s=>`${s.total} students${(s.met_at_bus.JK||s.met_at_bus.SK||s.met_at_bus.OTHER)?` (met at bus JK ${s.met_at_bus.JK} · SK ${s.met_at_bus.SK}${s.met_at_bus.OTHER?` · other ${s.met_at_bus.OTHER}`:''})`:''}`,old:'In use',new:'Upload',carry:'Unchanged stops keep the positions confirmed in the version in use.'},
+fr:{title:n=>`Ce trajet est en service (version ${n}) ; ce dépôt diffère`,ask:'Choisissez :',keep:'Garder la version en service',update:'Mettre à jour avec ce dépôt (brouillon de mise à jour)',kept:'Version en service conservée ; ce dépôt est sans effet.',counts:c=>`identiques ${c.same} · modifiés ${c.changed} · ajoutés ${c.added} · supprimés ${c.removed}`,status:{same:'Identique',changed:'Modifié',added:'Ajouté',removed:'Supprimé'},change:{time:'heure',students:'élèves',roads_before:'rues jusqu’à l’arrêt'},header:'Informations du trajet modifiées',fields:{description:'description',frequency:'jours',h_stops:'arrêts',h_riders:'élèves',h_start:'début',h_end:'fin',h_distance:'distance',schools:'écoles'},stu:s=>`${s.total} élèves${(s.met_at_bus.JK||s.met_at_bus.SK||s.met_at_bus.OTHER)?` (accueil au bus JK ${s.met_at_bus.JK} · SK ${s.met_at_bus.SK}${s.met_at_bus.OTHER?` · autres ${s.met_at_bus.OTHER}`:''})`:''}`,old:'En service',new:'Dépôt',carry:'Les arrêts inchangés gardent les positions confirmées dans la version en service.'}};
+function diffPanel(r,submit){const D=diffWords[lang]||diffWords.en,d=r._diff,box=el('div',undefined,'run-diff');
+ box.append(el('h4',D.title(d.active_version_no)),el('p',D.counts(d.counts),'hint'));
+ if(d.header.length){box.append(el('p',D.header));const ul=el('ul');for(const h of d.header)ul.append(el('li',`${D.fields[h.field]||h.field}: ${h.old??'—'} → ${h.new??'—'}`));box.append(ul);}
+ const side=s=>s?`${s.seq}. ${s.name} · ${s.time||'—'} · ${D.stu(s.students)}`:'—';
+ const rows=d.stops.map(x=>[D.status[x.status],side(x.old),side(x.new),x.changes.map(c=>D.change[c]||c).join('、')]);
+ const tb=table(['',D.old,D.new,''],rows);d.stops.forEach((x,i)=>{const tr=tb.querySelectorAll('tbody tr')[i];if(tr)tr.className='diff-'+x.status;});box.append(tb);
+ box.append(el('p',D.carry,'hint'),el('p',D.ask));
+ const keep=el('button',D.keep,'secondary'),update=el('button',D.update);keep.type=update.type='button';
+ keep.onclick=()=>submit('KEEP',[keep,update]);update.onclick=()=>submit('UPDATE',[keep,update]);box.append(keep,update);return box;}
+function saveRow(r){const row=el('div',undefined,'run-save'),button=el('button',t('save_run')),msg=el('span',r._saveMsg?(r._saveMsg==='kept'?(diffWords[lang]||diffWords.en).kept:t(r._saveMsg)):t('save_hint'),'hint');button.type='button';row.id='run-save-'+data.runs.indexOf(r);
 if(r._saved){const link=el('a',t('open_saved'));link.href='version?id='+encodeURIComponent(r._saved);row.append(msg,link);return row;}
+if(r._saveMsg==='kept'){row.append(msg);return row;}
 if(r.status==='parse_failed'){button.disabled=true;msg.textContent=t('run_parse_failed');}
-button.onclick=async()=>{if(!currentJob)return;button.disabled=true;msg.textContent=t('saving');
-// One key per save attempt of this Run: a retry after a lost response returns the original receipt.
-r._saveKey=r._saveKey||crypto.randomUUID();
-try{const index=data.runs.indexOf(r),response=await fetch(`../api/jobs/${encodeURIComponent(currentJob.id)}/runs/${index}/save`,{method:'POST',headers:{'Content-Type':'application/json','X-Job-Token':currentJob.token,'Idempotency-Key':r._saveKey},body:JSON.stringify({body_group:r.vehicle.body_group,wheelchair_accessible:r.vehicle.wheelchair_accessible})});
-if(response.status===401){location.href='login';return;}const body=await response.json();if(!response.ok)throw new Error(body.error);r._saved=body.version_id;r._saveMsg='saved_'+body.outcome;render();}
-catch(error){msg.textContent=t(words[lang][error.message]?error.message:'save_failed');msg.className='error';button.disabled=false;}};
+const submit=async(decision,buttons)=>{if(!currentJob)return;buttons.forEach(b=>b.disabled=true);msg.textContent=t('saving');msg.className='hint';
+// One key per save attempt of this Run and choice: a retry after a lost response returns the original receipt.
+const keyName=decision?'_decisionKey':'_saveKey';r[keyName]=r[keyName]||crypto.randomUUID();
+try{const index=data.runs.indexOf(r),response=await fetch(`../api/jobs/${encodeURIComponent(currentJob.id)}/runs/${index}/save`,{method:'POST',headers:{'Content-Type':'application/json','X-Job-Token':currentJob.token,'Idempotency-Key':r[keyName]},body:JSON.stringify({body_group:r.vehicle.body_group,wheelchair_accessible:r.vehicle.wheelchair_accessible,decision})});
+if(response.status===401){location.href='login';return;}const body=await response.json();if(!response.ok)throw new Error(body.error);
+if(body.outcome==='NEEDS_DECISION'){r._diff=body.differences;render();return;}
+if(body.outcome==='KEPT'){r._saveMsg='kept';r._diff=null;render();return;}
+r._saved=body.version_id;r._diff=null;r._saveMsg='saved_'+body.outcome;render();}
+catch(error){msg.textContent=t(words[lang][error.message]?error.message:'save_failed');msg.className='error';buttons.forEach(b=>b.disabled=false);}};
+if(r._diff){row.append(diffPanel(r,submit),msg);return row;}
+button.onclick=()=>submit(undefined,[button]);
 row.append(button,msg);return row;}
 let orgContext=null;
 function fillOrg(){if(!orgContext)return;const a=$('#authority'),o=$('#operator');

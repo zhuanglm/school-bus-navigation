@@ -152,13 +152,18 @@ def load_parse(conn, cipher, parse_id):
 # --- Save one Run ---------------------------------------------------------------
 
 def save_run(engine, cipher, actor_login, job_id, run_index, idem_key, choice, job=None):
+    # choice['decision']: None the first time; KEEP or UPDATE once the differences were shown (PRD 6.3).
     """Create or restore the actor's draft for one Run. Idempotent per key."""
     body_group, wheelchair = choice.get('body_group'), choice.get('wheelchair_accessible')
     if body_group not in BODY_GROUPS or wheelchair not in (True, False, None):
         raise StoreError('invalid_vehicle')
     if not idem_key or len(idem_key) > 128:
         raise StoreError('idempotency_key_required')
-    req = request_hash(dict(job=job_id, run=run_index, body_group=body_group, wheelchair=wheelchair))
+    decision = choice.get('decision')
+    if decision not in (None, 'KEEP', 'UPDATE'):
+        raise StoreError('invalid_decision')
+    req = request_hash(dict(job=job_id, run=run_index, body_group=body_group, wheelchair=wheelchair,
+                            decision=decision))
     resource = f'{job_id}:{run_index}'
     with write_tx(engine) as conn:
         actor = user_id(conn, actor_login)
@@ -179,12 +184,12 @@ def save_run(engine, cipher, actor_login, job_id, run_index, idem_key, choice, j
             raise StoreError('run_parse_failed', 422)
         live = (job or {}).get('result') if job and job.get('owner') == actor_login else None
         receipt = _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, idem_key,
-                                   live['runs'][run_index] if live else None)
+                                   live['runs'][run_index] if live else None, decision)
         _remember(conn, actor, 'save_run', resource, idem_key, req, receipt)
         return receipt
 
 
-def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, operation, run=None):
+def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, operation, run=None, decision=None):
     # Restore: the same upload Run already has this actor's open draft.
     if run_row.workspace_version_id:
         draft = conn.execute(select(trip_versions).where(trip_versions.c.id == run_row.workspace_version_id)).first()
@@ -231,6 +236,23 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
         conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
                      .values(resolved_version_id=frozen.id, outcome='REUSED'))
         return _receipt(conn, frozen, run_row, 'REUSED_FROZEN')
+    # Update of a route already in use (PRD 6.0 / 6.3): list the differences first; nothing is created until
+    # the person keeps the version in use or updates it with this upload.
+    active = conn.execute(select(trip_versions).where(trip_versions.c.trip_id == trip_id,
+                                                      trip_versions.c.lifecycle_state == 'ACTIVE')).first()
+    pairs = []
+    if active is not None:
+        from .run_diff import diff as run_diff
+        differences, pairs = run_diff(conn, active, json.loads(active.header_json or '{}'), run)
+        if decision is None:
+            return dict(outcome='NEEDS_DECISION', upload_run_id=run_row.id, run_index=run_row.run_index,
+                        trip_id=trip_id, version_id=None, differences=differences)
+        if decision == 'KEEP':
+            conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
+                         .values(resolved_version_id=active.id, outcome='REUSED'))
+            _audit(conn, actor, 'UPDATE_DECLINED', 'trip_version', active.id, active.id, operation,
+                   upload_run=run_row.id)
+            return _receipt(conn, active, run_row, 'KEPT')
     version_no = (conn.execute(select(func.max(trip_versions.c.version_no))
                                .where(trip_versions.c.trip_id == trip_id)).scalar() or 0) + 1
     base = conn.execute(select(trip_versions.c.id).where(trip_versions.c.trip_id == trip_id,
@@ -250,6 +272,8 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
                                                                            run_row.default_wheelchair)
         else 'user_confirmed_per_run', created_by=actor, created_at=now, saved_by=actor, saved_at=now))
     _write_content(conn, cipher, version, authority, run, parsed)
+    if pairs:
+        _carry_unchanged(conn, version, active, pairs)
     from .location_library import apply as offer_library  # library first: shown before map and inference
     offer_library(conn, version)
     conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
@@ -259,6 +283,35 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
     from .review import queue_recheck  # local: review depends on this module
     queue_recheck(conn, actor, version, draft.draft_revision, 'saved')  # automatic checks start at once
     return _receipt(conn, draft, run_row, 'CREATED')
+
+
+CARRIED = 'unchanged_from_active'
+
+
+def _carry_unchanged(conn, version, active, pairs):
+    """Unchanged stops keep the position a person confirmed in the version in use, as their only candidate.
+
+    Unchanged = same name and corner, same time and students, same roads before and after. The automatic
+    check finds it normal; it is never written as a new human confirmation.
+    """
+    new_points = {r.stop_seq: r for r in conn.execute(
+        select(version_points.c.id, version_points.c.step_seq, version_points.c.location_state,
+               version_stops.c.stop_seq).join(version_stops, version_stops.c.id == version_points.c.stop_id)
+        .where(version_points.c.version_id == version))}
+    now = utcnow()
+    for old, new, unchanged in pairs:
+        point, target = old.get('point'), new_points.get(new['seq'])
+        if not unchanged or point is None or target is None or point.location_state != 'CONFIRMED' \
+                or point.selected_lon is None:
+            continue
+        conn.execute(point_candidates.insert().values(
+            id=new_id(), version_id=version, point_id=target.id, lon=point.selected_lon, lat=point.selected_lat,
+            source_type='INHERITED', label=f'v{active.version_no}', source_step_seq=target.step_seq,
+            evidence_json=json.dumps(dict(origin=CARRIED, base_version_id=active.id, base_point_id=point.id)),
+            inherited_decision_id=point.current_decision_id, input_revision=1, created_at=now))
+        if target.location_state == 'UNLOCATED':
+            conn.execute(version_points.update().where(version_points.c.id == target.id)
+                         .values(location_state='HAS_CANDIDATES'))
 
 
 def _grant(conn, actor, trip_id, year, upload_run, run):
