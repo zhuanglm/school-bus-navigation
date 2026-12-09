@@ -210,6 +210,51 @@ class PerRoadDistanceTest(RegressionCase, unittest.TestCase):
         self.assertTrue(self.open())                                               # the moved stop is checked afresh
 
 
+class SchoolDepartureTest(unittest.TestCase):
+    """PM run: the school is the first stop. Its position comes from the whole leg to the next stop, as for AM."""
+
+    def build(self, steps, names):
+        maps = tempfile.TemporaryDirectory()
+        self.addCleanup(maps.cleanup)
+        d, b2 = offset(C, 80, 135), offset(A, 150, 45)
+        e, gate2 = offset(d, 60, 45), [(SCHOOL[0] + b2[0]) / 2, (SCHOOL[1] + b2[1]) / 2]
+        nodes = [dict(type='node', id=i, lon=p[0], lat=p[1]) for i, p in
+                 ((1, A), (2, B), (5, b2), (3, C), (4, d), (6, e), (30, GATE), (31, SCHOOL), (32, gate2))]
+        nodes.append(dict(type='node', id=99, lon=SCHOOL[0] + .0002, lat=SCHOOL[1] + .0001,
+                          tags=dict(amenity='school', name='Demo School')))
+        # Two driveways joined by a bus loop; per-road lengths in the route book are off by 18 m each way.
+        ways = [dict(type='way', id=10, nodes=[1, 2, 5, 3], tags=dict(name='Example Road', highway='residential')),
+                dict(type='way', id=11, nodes=[3, 4], tags=dict(name='Second Street', highway='residential')),
+                dict(type='way', id=12, nodes=[4, 6], tags=dict(name='Third Street', highway='residential')),
+                dict(type='way', id=20, nodes=[2, 30, 31, 32, 5], tags=dict(highway='service'))]
+        Path(maps.name, 'osm-roads.json').write_text(json.dumps(dict(elements=nodes + ways)))
+        run = dict(run='SYN.105', steps=steps, stops=[dict(seq=i + 1, name=n, raw=n, time='2:25 PM', students=[])
+                                                      for i, n in enumerate(names)])
+        RoadMap(maps.name).build(run)
+        return run
+
+    def test_school_as_first_stop_is_found_from_the_whole_leg(self):
+        from prototype.road_geometry import meters
+        run = self.build([stop(1, 1, ''), move(2, 'Continue', 'DEMO SCHOOL ACC', 'SE', 40),
+                          move(3, 'Left', 'EXAMPLE RD', 'NE', 118), move(4, 'Right', 'SECOND ST', 'SE', 62),
+                          stop(2, 5, '')], ['DEMO SCHOOL ACC', 'SECOND AT THIRD'])
+        school = run['stops'][0]['map']
+        self.assertEqual((school['status'], school['algorithm_version']),
+                         ('distance_inferred_candidate', 'school-whole-departure-candidate-1'))
+        self.assertLess(meters(school['coordinates'], offset(B, 40, 315)), 1)   # 40 m in from the right driveway
+        self.assertTrue(school['review_required'])
+        self.assertEqual([(r['road'], r['expected_m']) for r in school['school_departure']['per_road']],
+                         [('EXAMPLE RD', 118), ('SECOND ST', 62)])
+        [segment] = run['map']['segments']
+        self.assertEqual(segment['status'], 'road_order_candidate')               # 1 -> 2 is routed
+
+    def test_a_leg_that_does_not_fit_gives_no_position(self):
+        run = self.build([stop(1, 1, ''), move(2, 'Continue', 'DEMO SCHOOL ACC', 'SE', 40),
+                          move(3, 'Left', 'EXAMPLE RD', 'NE', 300), move(4, 'Right', 'SECOND ST', 'SE', 62),
+                          stop(2, 5, '')], ['DEMO SCHOOL ACC', 'SECOND AT THIRD'])
+        self.assertNotEqual(run['stops'][0]['map']['status'], 'distance_inferred_candidate')
+
+
 class RepeatedRoadTest(RegressionCase, unittest.TestCase):
     """A road driven twice is measured per occurrence; a total that happens to agree never passes it."""
 

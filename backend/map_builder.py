@@ -345,6 +345,74 @@ class RoadMap:
                                  algorithm_version='school-whole-approach-candidate-1',
                                  basis='Route-book road sequence, explicit turns and DIR; campus distance walked on non-parking service geometry. Per-road distance differences remain unresolved review evidence.')
 
+    def infer_school_from_whole_departure(self,run,positions):
+        """The same whole-leg evidence when the school is where the bus leaves from (PM runs).
+
+        A school stop still without a road node, followed by a located stop: route the public roads of the
+        leg from each junction with the school access road to that stop, keep the junctions whose length,
+        DIR and turns match the route book, then walk the access-road distance back from the junction
+        against the direction of travel. Only a single result becomes a candidate for review.
+        """
+        opposite={'N':'S','NE':'SW','E':'W','SE':'NW','S':'N','SW':'NE','W':'E','NW':'SE'}
+        for stop,following in zip(run['stops'],run['stops'][1:]):
+            original=stop['map'];campus=original.get('access_road')
+            if original.get('status')!='school_access_pending' or not campus or 'node' in original:continue
+            anchor=following['map']
+            if anchor.get('status') not in {'intersection_candidate','distance_inferred_candidate'} or 'node' not in anchor:continue
+            moves=[m for m in run['steps'][positions[stop['seq']]+1:positions[following['seq']]] if m['kind']=='move']
+            if any(m.get('dist_m') is None for m in moves):continue
+            lead=[]
+            for move in moves:
+                if self.road(move.get('road',''))!=campus:break
+                lead.append(move)
+            public=moves[len(lead):];groups=[]
+            if not lead or not public:continue
+            for move in public:
+                road=self.road(move.get('road',''))
+                if not road or road.startswith('__SCHOOL_ACCESS_'):break
+                if not groups or groups[-1]['road']!=road:groups.append(dict(road=road,moves=[]))
+                groups[-1]['moves'].append(move)
+            else:
+                allowed=[g['road'] for g in groups]
+                if len(set(allowed))!=len(allowed):continue
+                expected=sum(m['dist_m'] for m in public)
+                rounding=sum(distance_rounding_m(move.get('dist','')) for move in public)
+                tolerance=max(20,expected*.02+rounding)
+                inside=sum(m['dist_m'] for m in lead)
+                back=opposite.get(lead[0].get('dir'),lead[0].get('dir'))
+                reverse=collections.defaultdict(list)
+                for a,links in self.edges.items():
+                    for b,length,name,line in links:
+                        if name==campus:reverse[b].append((a,length,name,list(reversed(line))))
+                candidates=[]
+                for entry in self.roads[allowed[0]]&self.roads[campus]:
+                    try:line,length,edges=self.path(entry,anchor['node'],allowed,moves=public,include_edges=True)
+                    except ValueError:continue
+                    if not line or abs(length-expected)>tolerance:continue
+                    evidence,warnings=self.per_road_distances(groups,edges)
+                    try:ends=walk_distance(reverse,self.nodes,entry,campus,inside,back,source_ids=self.edge_sources)
+                    except ValueError:continue
+                    for _,point,_,_ in ends:
+                        attached=self.attach(point,campus,max_offset=1)
+                        if not attached:continue
+                        node,point,_=attached
+                        try:_,_,full_edges=self.path(node,anchor['node'],[campus]+allowed,moves=moves,include_edges=True)
+                        except ValueError:continue
+                        campus_length=sum(edge[2] for edge in full_edges if edge[3]==campus)
+                        if abs(campus_length-inside)>1:continue
+                        proof=dict(anchor_stop=following['seq'],anchor_coordinates=anchor['coordinates'],backwards=True,
+                                   coordinates=point,road=campus,evidence=[dict(road=lead[0]['road'],expected_m=inside,matched_m=round(campus_length,2),direction=lead[0].get('dir'),distance_raw=lead[0].get('dist'),step_seq=lead[0].get('step_seq'))]+evidence)
+                        departure=dict(expected_m=round(expected,2),matched_m=round(length,2),deviation_m=round(length-expected,2),tolerance_m=round(tolerance,2),exit_coordinates=self.nodes[entry],per_road=evidence,distance_warnings=warnings)
+                        if all(meters(point,c[1])>5 for c in candidates):candidates.append((node,point,proof,departure))
+                if len(candidates)!=1:continue
+                node,point,proof,departure=candidates[0]
+                stop['map']=dict(status='distance_inferred_candidate',node=node,coordinates=point,
+                                 original_location=original,inference=proof,school_departure=departure,
+                                 review_required=True,not_independent_validation=True,
+                                 distance_review_required=bool(departure['distance_warnings']),
+                                 algorithm_version='school-whole-departure-candidate-1',
+                                 basis='Route-book road sequence, explicit turns and DIR from the school to the next stop; campus distance walked back from the exit junction. Per-road distance differences remain unresolved review evidence.')
+
     @staticmethod
     def per_road_distances(groups,edges):
         """Route-book distance per road occurrence against the matched path, with the junction tolerance max(15 m, 8%).
@@ -644,6 +712,7 @@ class RoadMap:
         self.refine_ambiguous_by_route(run,positions)
         self.infer_missing_stops(run,positions)
         self.infer_school_from_whole_approach(run,positions)
+        self.infer_school_from_whole_departure(run,positions)
         segments=[]
         for left,right in zip(run['stops'],run['stops'][1:]):
             segment=dict(from_stop=left['seq'],to_stop=right['seq'],status='unresolved')
