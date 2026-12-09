@@ -268,11 +268,42 @@ class SegmentReasonTest(RegressionCase, unittest.TestCase):
         fits = [move(7, 'Right', 'MARCH RD', 'SW', 300), move(8, 'Straight', 'DONALD B. MUNRO DR', 'SW', 312)]
         line, length = roads.path(1, 4, allowed, moves=fits)
         self.assertLess(abs(length - 612), 2)                        # routed: DIR judged along the road
+        self.assertEqual(roads.leg_mismatches(roads.path(1, 4, allowed, moves=fits, include_edges=True)[2], fits), [])
         wrong = [fits[0], move(8, 'Straight', 'DONALD B. MUNRO DR', 'NE', 312)]
-        with self.assertRaises(ValueError):                         # a direction that really differs still fails
+        # The only way into the road: followed, and the differing DIR is reported rather than hidden.
+        [m] = roads.leg_mismatches(roads.path(1, 4, allowed, moves=wrong, include_edges=True)[2], wrong)
+        self.assertEqual((m['step_seq'], m['dir'], m['problem']), (8, 'NE', 'direction'))
+
+    def junction_map(self, crossing):
+        # March Rd runs NE -> SW through J; Donald B. Munro leaves J to the NW only (or both ways when crossing).
+        j = list(A)
+        ne, sw, nw, se = offset(j, 300, 45), offset(j, 200, 225), offset(j, 845, 300), offset(j, 300, 120)
+        maps = tempfile.TemporaryDirectory()
+        self.addCleanup(maps.cleanup)
+        nodes = [dict(type='node', id=i, lon=p[0], lat=p[1]) for i, p in ((1, ne), (2, j), (3, sw), (4, nw), (5, se))]
+        ways = [dict(type='way', id=10, nodes=[1, 2, 3], tags=dict(name='March Road', highway='primary')),
+                dict(type='way', id=11, nodes=([5] if crossing else []) + [2, 4],
+                     tags=dict(name='Donald B. Munro Drive', highway='primary'))]
+        Path(maps.name, 'osm-roads.json').write_text(json.dumps(dict(elements=nodes + ways)))
+        roads = RoadMap(maps.name)
+        return roads, [roads.road('MARCH RD'), roads.road('DONALD B. MUNRO DR')]
+
+    def test_the_only_way_into_a_road_is_followed_and_the_route_book_dir_is_reported(self):
+        roads, allowed = self.junction_map(crossing=False)
+        moves = [move(7, 'Right', 'MARCH RD', 'SW', 300), move(8, 'Straight', 'DONALD B. MUNRO DR', 'SW', 845)]
+        line, length, edges = roads.path(1, 4, allowed, moves=moves, include_edges=True)
+        self.assertLess(abs(length - 1145), 3)
+        [note] = roads.leg_mismatches(edges, moves)
+        self.assertEqual((note['problem'], note['step_seq'], note['dir']), ('direction', 8, 'SW'))
+        self.assertLess(abs(note['map_heading'] - 300), 2)
+
+    def test_dir_still_chooses_between_two_ways_into_a_road(self):
+        roads, allowed = self.junction_map(crossing=True)
+        moves = [move(7, 'Right', 'MARCH RD', 'SW', 300), move(8, 'Straight', 'DONALD B. MUNRO DR', 'SE', 300)]
+        line, _ = roads.path(1, 5, allowed, moves=moves)                 # SE picks the SE branch
+        wrong = [moves[0], move(8, 'Straight', 'DONALD B. MUNRO DR', 'SW', 845)]
+        with self.assertRaises(ValueError):                             # two ways in: a DIR fitting neither fails
             roads.path(1, 4, allowed, moves=wrong)
-        [m] = roads.explain_leg(1, 4, allowed, wrong)['mismatches']
-        self.assertEqual((m['step_seq'], m['dir']), (8, 'NE'))
 
     def test_a_stop_off_the_first_road_is_explained(self):
         roads = self.roads()

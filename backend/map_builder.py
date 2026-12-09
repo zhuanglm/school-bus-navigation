@@ -274,7 +274,11 @@ class RoadMap:
             if previous_stage==stage:return True
             move=entry_moves[stage] if stage<len(entry_moves) else {}
             direction=move.get('dir')
-            if direction in bearings and not self.entry_heading_ok(node,nxt,allowed[stage],bearings[direction]):return False
+            if direction in bearings and not self.entry_heading_ok(node,nxt,allowed[stage],bearings[direction]):
+                # DIR picks between branches. Where the road order leaves only this one way into the road,
+                # DIR cannot change the route: follow the map and report the difference (leg_mismatches).
+                ways=[x for x,_,name,_ in self.edges[node] if name==allowed[stage] and x!=previous]
+                if previous_stage<0 or len(ways)!=1:return False
             approach=self.nodes[previous] if previous_stage>=0 else incoming
             if approach is not None and meters(approach,a)>.01:
                 delta=(outgoing-heading(approach,a)+180)%360-180
@@ -485,6 +489,10 @@ class RoadMap:
                 out.update(stuck_after=label(directed),stuck_before=label(directed+1) if directed+1<len(allowed) else None,
                            one_way=undirected is None or undirected>directed)
             return out
+        return dict(free_path=True,length_m=round(sum(e[2] for e in seq),1),mismatches=self.leg_mismatches(seq,entry))
+
+    def leg_mismatches(self,seq,entry):
+        """Entry headings and turns of a routed leg that differ from the route book's DIR and action."""
         def heading(a,b):return math.degrees(math.atan2((b[0]-a[0])*math.cos(a[1]*math.pi/180),b[1]-a[1]))%360
         bearings={'N':0,'NE':45,'E':90,'SE':135,'S':180,'SW':225,'W':270,'NW':315}
         groups=[]
@@ -506,7 +514,7 @@ class RoadMap:
                 action=(move.get('action') or '').lower()
                 if abs(delta)>=165 or ('right' in action and not 8<delta<165) or ('left' in action and not -165<delta<-8):
                     mismatches.append(dict(item,problem='turn',turn_deg=round(delta)))
-        return dict(free_path=True,length_m=round(sum(e[2] for e in seq),1),mismatches=mismatches)
+        return mismatches
 
     @staticmethod
     def per_road_distances(groups,edges):
@@ -840,6 +848,11 @@ class RoadMap:
                 line,distance,edges=self.path(a['node'],b['node'],allowed,moves=moves,incoming=incoming,include_edges=True)
                 if len(line)<2:raise ValueError('empty_path')
                 segment.update(status='road_order_candidate',coordinates=line,road_sequence=allowed,distance_m=round(distance,1),turns_verified=False)
+                entry=[]
+                for move in moves:
+                    if not entry or self.road(move.get('road',''))!=self.road(entry[-1].get('road','')):entry.append(move)
+                notes=[m for m in self.leg_mismatches(edges,entry) if m['problem']=='direction']
+                if notes:segment['dir_notes']=notes  # only way in on the map; the route book says otherwise
                 # Same per-road evidence as the whole-approach school check (the recheck judges it), per occurrence in route order.
                 if all(m.get('dist_m') is not None for m in moves):
                     groups=[]

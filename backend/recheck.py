@@ -381,7 +381,7 @@ def check_run(roads, data, inputs):
             results[sid] = dict(state='CONFLICT', conflicts=found + [item])
             continue
         res = dict(geometry=seg['coordinates'], road_sequence=seg.get('road_sequence'),
-                   distance_m=seg.get('distance_m'))
+                   distance_m=seg.get('distance_m'), dir_notes=seg.get('dir_notes'))
         book = [m['dist_m'] for m in inp['moves']]
         complete = bool(book) and all(d is not None for d in book)
         res['route_book_m'] = round(sum(book), 1) if complete else None
@@ -582,7 +582,8 @@ def run_once(engine, roads_factory, network=None):
                     created_at=now))
             edges = dict(status='checked' if res['state'] in ('PASSED', 'CONFLICT') else 'not_checked',
                          road_sequence=res.get('road_sequence'), distance_m=res.get('distance_m'),
-                         route_book_m=res.get('route_book_m'), per_road=res.get('per_road'), distance_state=res.get('distance_state'), turns_verified=False, error=res.get('error'))
+                         route_book_m=res.get('route_book_m'), per_road=res.get('per_road'), distance_state=res.get('distance_state'), turns_verified=False, error=res.get('error'),
+                         dir_notes=res.get('dir_notes'))
             values = dict(check_state=res['state'], input_revision=job.input_revision,
                           input_hash=inputs[sid]['hash'], network_version=inputs[sid]['network'],
                           profile_version=f"{v.body_group_confirmed}:{inputs[sid]['u_turn']}",
