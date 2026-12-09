@@ -397,7 +397,7 @@ V2.0 的“先查缓存、再调用地理编码服务”和“自动继承并视
 
 ### 5.2.2 路段检查原因
 
-找不到路线的路段在路线检查行和待办项直接写明原因：地图数据缺少路书道路（`MISSING_ROAD / missing_road_instructions`，带路书道路名 `road`）、站点不在路书道路上（`point_not_on_route_book_road`，带站号）、端点未定位、沿路书道路不连通（`DISCONNECTED`，单向／方向／转向不符）。
+找不到路线的路段在路线检查行和待办项直接写明原因：地图数据缺少路书道路（`MISSING_ROAD / missing_road_instructions`，带路书道路名 `road`）、站点不在路书道路上（`point_not_on_route_book_road`，带站号）、端点未定位、沿路书道路不连通（`DISCONNECTED`，单向／方向／转向不符）。所有原因代码都有文字（`ordered_path_not_found`、`search_limit`、`entrance_or_curb_needs_review` 等），未列出的退回问题类别名，绝不留空。路由失败时 `RoadMap.explain_leg` 另给诊断：不按 DIR／转向规则时这些道路按顺序是否连通；不连通时指出起点是否在第一条路书道路上、终点是否在最后一条上、哪两条路在地图上没有交点；连通时列出哪一步的进入方向或转角与路书不符（路书方向、地图方向、转角度数）。诊断只用于说明，不生成路线。重检任务对输入未变且没有 OPEN 问题的路段保留原结果；有 OPEN 问题的路段重新检查，但输入未变时不重复生成已被人确认的同类问题。
 
 ### 5.3 校准继承
 

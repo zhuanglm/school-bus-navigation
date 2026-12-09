@@ -224,6 +224,29 @@ class SegmentReasonTest(RegressionCase, unittest.TestCase):
         self.assertEqual([i['detail'].get('road') for i in self.view()['issues'] if i['kind'] == 'MISSING_ROAD'],
                          ['NOWHERE LANE'])
 
+    def test_a_direction_that_does_not_fit_the_map_is_shown_with_what_the_map_has(self):
+        self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'SW', 200), stop(2, 3, '')])
+        self.pin(0, A, 'a')
+        self.pin(1, C, 'b')
+        self.drain()
+        [issue] = [json.loads(c.detail_json) for c in self.open('DISCONNECTED')]
+        self.assertEqual(issue['reason'], 'ordered_path_not_found')
+        diagnosis = issue['diagnosis']
+        self.assertTrue(diagnosis['free_path'])                    # the road connects; the rule does not fit
+        [m] = diagnosis['mismatches']
+        self.assertEqual((m['problem'], m['road'], m['dir'], m['step_seq']), ('direction', 'EXAMPLE RD', 'SW', 2))
+        self.assertLess(abs(m['map_heading'] - 45), 2)              # the map leaves NE from the first stop
+        from backend.review import request_recheck
+        request_recheck(self.engine, 'tester', self.version, self.revision(), 'again')
+        self.drain()                                                # an open item is checked again, not doubled
+        self.assertEqual(len(self.open('DISCONNECTED')), 1)
+
+    def test_a_stop_off_the_first_road_is_explained(self):
+        roads = self.roads()
+        out = roads.explain_leg(31, 3, ['EXAMPLE ROAD'], [move(2, 'Continue', 'EXAMPLE RD', 'NE', 100)])
+        self.assertEqual((out['free_path'], out['start_on_first_road'], out['first_road']),
+                         (False, False, 'EXAMPLE RD'))
+
 
 class SchoolDepartureTest(unittest.TestCase):
     """PM run: the school is the first stop. Its position comes from the whole leg to the next stop, as for AM."""

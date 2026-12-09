@@ -55,6 +55,38 @@ class SavedRunsBrowserTest(StorageCase, unittest.TestCase):
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_route_check_row_says_why_a_leg_has_no_route(self):
+        from backend.review import decide_point
+        from backend.store import save_run, version_view
+        from test_review_regressions import A, C, B, GATE, SCHOOL, move, stop
+        maps = tempfile.TemporaryDirectory()
+        self.addCleanup(maps.cleanup)
+        nodes = [dict(type='node', id=i, lon=p[0], lat=p[1]) for i, p in ((1, A), (2, B), (3, C))]
+        ways = [dict(type='way', id=10, nodes=[1, 2, 3], tags=dict(name='Example Road', highway='residential'))]
+        Path(maps.name, 'osm-roads.json').write_text(json.dumps(dict(elements=nodes + ways)))
+        os.environ['MAP_DATA_DIR'] = maps.name
+        self.addCleanup(os.environ.pop, 'MAP_DATA_DIR', None)
+        run = dict(run='SYN.900', description='PM SYNTHETIC', checks=dict(ok=True),
+                   steps=[stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'SW', 200), stop(2, 3, '')],
+                   stops=[dict(seq=i + 1, name=n, raw=n, time='2:25 PM', students=[]) for i, n in enumerate(['FIRST', 'SECOND'])])
+        job = dict(owner='tester', sha256='0' * 64, size=1, result=dict(
+            upload_context=dict(authority=dict(code='OSTA'), operator=dict(code='VOYAGO')),
+            header=dict(route='V99'), runs=[run], generated=[], schema_version='test'))
+        cipher = self.app.config['FIELD_CIPHER']
+        version = save_run(self.engine, cipher, 'tester', 'job', 0, 'k', dict(body_group='BIG_YELLOW'), job)['version_id']
+        for i, (where, key) in enumerate(((A, 'a'), (C, 'b'))):
+            view = version_view(self.engine, 'tester', version)
+            decide_point(self.engine, 'tester', version, view['run']['stops'][i]['point_id'],
+                         view['version']['draft_revision'], key,
+                         dict(action='CONFIRM', manual_position=dict(longitude=where[0], latitude=where[1])))
+        from backend.recheck import run_once
+        while run_once(self.engine, lambda: RoadMap(maps.name)):
+            pass
+        result = subprocess.run(['node', str(ROOT/'tests/segment_reason_browser.cjs'),
+                                 f'http://127.0.0.1:{self.server.server_port}', version],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_save_reopen_and_lazy_students(self):
         with tempfile.NamedTemporaryFile(suffix='.pdf', delete=False) as handle:
             handle.write(demo_pdf())

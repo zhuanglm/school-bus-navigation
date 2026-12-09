@@ -376,6 +376,8 @@ def check_run(roads, data, inputs):
             item = dict(kind=kind, reason=reason)
             if seg.get('missing_road'):
                 item['road'] = seg['missing_road']  # route-book name of the road the map does not have
+            if seg.get('diagnosis'):
+                item['diagnosis'] = seg['diagnosis']  # what the map has instead, for a person to check
             results[sid] = dict(state='CONFLICT', conflicts=found + [item])
             continue
         res = dict(geometry=seg['coordinates'], road_sequence=seg.get('road_sequence'),
@@ -556,15 +558,23 @@ def run_once(engine, roads_factory, network=None):
             version_segments.c.version_id == v.id))}
         for sid, res in results.items():
             seg = current.get(sid)
-            if seg is not None and seg.check_state in ('PASSED', 'CONFLICT') \
-                    and seg.input_hash == inputs[sid]['hash'] and res['state'] in ('PASSED', 'CONFLICT'):
-                # Nothing this segment depends on changed: keep its result and how its items were settled,
-                # so an item a person already handled is not listed again.
+            unchanged = seg is not None and seg.check_state in ('PASSED', 'CONFLICT') \
+                and seg.input_hash == inputs[sid]['hash'] and res['state'] in ('PASSED', 'CONFLICT')
+            settled = {c.kind for c in conn.execute(select(conflicts.c.kind).where(
+                conflicts.c.version_id == v.id, conflicts.c.object_type == 'SEGMENT', conflicts.c.object_id == sid,
+                conflicts.c.state == 'ACCEPTED_WITH_BASIS'))} if unchanged else set()
+            if unchanged and not conn.execute(select(conflicts.c.id).where(
+                    conflicts.c.version_id == v.id, conflicts.c.object_type == 'SEGMENT',
+                    conflicts.c.object_id == sid, conflicts.c.state == 'OPEN')).first():
+                # Nothing this segment depends on changed and nothing is open: keep its result and how its
+                # items were settled, so an item a person already handled is not listed again.
                 continue
             conn.execute(conflicts.update().where(
                 conflicts.c.version_id == v.id, conflicts.c.object_type == 'SEGMENT', conflicts.c.object_id == sid,
                 conflicts.c.state == 'OPEN').values(state='SUPERSEDED', resolved_at=now))
             for item in res.get('conflicts', []):
+                if item['kind'] in settled:
+                    continue  # same inputs as when a person settled it
                 detail = {k: val for k, val in item.items() if k != 'kind'}
                 conn.execute(conflicts.insert().values(
                     id=new_id(), version_id=v.id, object_type='SEGMENT', object_id=sid, kind=item['kind'],

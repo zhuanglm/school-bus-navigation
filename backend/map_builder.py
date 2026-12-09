@@ -413,6 +413,45 @@ class RoadMap:
                                  algorithm_version='school-whole-departure-candidate-1',
                                  basis='Route-book road sequence, explicit turns and DIR from the school to the next stop; campus distance walked back from the exit junction. Per-road distance differences remain unresolved review evidence.')
 
+    def explain_leg(self,start,end,allowed,moves):
+        """Why a leg has no route along the route-book roads, in terms a person can check on the map.
+
+        Never routes anything: it only reports what the map has. Without the route book's DIR and turn
+        rules, is there a path along the same roads in the same order? If not, which link is missing.
+        If so, which entry headings or turns differ from the route book.
+        """
+        try:
+            seq=ordered_path(self.edges,self.roads,start,end,allowed)
+        except ValueError as error:
+            first=(moves[0].get('road') if moves else allowed[0]);last=(moves[-1].get('road') if moves else allowed[-1])
+            return dict(free_path=False,error=str(error),first_road=first,last_road=last,start_on_first_road=start in self.roads[allowed[0]],
+                        end_on_last_road=end in self.roads[allowed[-1]],
+                        missing_junctions=[[a,b] for a,b in zip(allowed,allowed[1:]) if not self.roads[a]&self.roads[b]])
+        entry=[]
+        for move in moves:
+            road=self.road(move.get('road',''))
+            if not entry or road!=self.road(entry[-1].get('road','')):entry.append(move)
+        def heading(a,b):return math.degrees(math.atan2((b[0]-a[0])*math.cos(a[1]*math.pi/180),b[1]-a[1]))%360
+        bearings={'N':0,'NE':45,'E':90,'SE':135,'S':180,'SW':225,'W':270,'NW':315}
+        groups=[]
+        for edge in seq:
+            line=[p for p in edge[4] if p]
+            if len(line)<2 or meters(line[0],line[-1])<.01:continue
+            if not groups or groups[-1]['road']!=edge[3]:groups.append(dict(road=edge[3],first=line,last=line))
+            else:groups[-1]['last']=line
+        mismatches=[]
+        for index,(group,move) in enumerate(zip(groups,entry)):
+            out=heading(group['first'][0],group['first'][1])
+            item=dict(road=move.get('road'),step_seq=move.get('step_seq'),dir=move.get('dir'),action=move.get('action'),map_heading=round(out))
+            if move.get('dir') in bearings and abs((out-bearings[move['dir']]+180)%360-180)>67.5:
+                mismatches.append(dict(item,problem='direction'))
+            if index:
+                before=groups[index-1]['last'];delta=(out-heading(before[-2],before[-1])+180)%360-180
+                action=(move.get('action') or '').lower()
+                if abs(delta)>=165 or ('right' in action and not 8<delta<165) or ('left' in action and not -165<delta<-8):
+                    mismatches.append(dict(item,problem='turn',turn_deg=round(delta)))
+        return dict(free_path=True,length_m=round(sum(e[2] for e in seq),1),mismatches=mismatches)
+
     @staticmethod
     def per_road_distances(groups,edges):
         """Route-book distance per road occurrence against the matched path, with the junction tolerance max(15 m, 8%).
@@ -754,7 +793,10 @@ class RoadMap:
                         groups[-1]['moves'].append(move)
                     segment['per_road'],_=self.per_road_distances(groups,edges)
                     if segment['per_road'] is None:segment['per_road_unsplit']=True
-            except ValueError as error:segment['reason']=str(error)
+            except ValueError as error:
+                segment['reason']=str(error)
+                try:segment['diagnosis']=self.explain_leg(a['node'],b['node'],allowed,moves)
+                except Exception:pass  # an explanation is a help only; the segment stays unrouted either way
         for stop in run['stops']:
             comparison=stop['map'].get('location_comparison')
             if comparison and comparison.get('distance_m') is not None:
