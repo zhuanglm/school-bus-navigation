@@ -274,7 +274,7 @@ class RoadMap:
             if previous_stage==stage:return True
             move=entry_moves[stage] if stage<len(entry_moves) else {}
             direction=move.get('dir')
-            if direction in bearings and abs((outgoing-bearings[direction]+180)%360-180)>67.5:return False
+            if direction in bearings and not self.entry_heading_ok(node,nxt,allowed[stage],bearings[direction]):return False
             approach=self.nodes[previous] if previous_stage>=0 else incoming
             if approach is not None and meters(approach,a)>.01:
                 delta=(outgoing-heading(approach,a)+180)%360-180
@@ -413,6 +413,34 @@ class RoadMap:
                                  algorithm_version='school-whole-departure-candidate-1',
                                  basis='Route-book road sequence, explicit turns and DIR from the school to the next stop; campus distance walked back from the exit junction. Per-road distance differences remain unresolved review evidence.')
 
+    ENTRY_LOOKAHEAD_M=(50,)
+
+    def entry_headings(self,a,b,road):
+        """Headings from junction a into `road` via b: the first edge, then 50 m along the road.
+
+        A route book's DIR describes the road being entered, not the first few metres of OSM geometry: a
+        junction often starts with a short curve or slip whose own heading differs. Following the same
+        road forward (never back) gives the direction a driver would call it.
+        """
+        def heading(p,q):return math.degrees(math.atan2((q[0]-p[0])*math.cos(p[1]*math.pi/180),q[1]-p[1]))%360
+        origin=self.nodes[a];out=[heading(origin,self.nodes[b])]
+        for limit in self.ENTRY_LOOKAHEAD_M:
+            stack=[(b,a,meters(origin,self.nodes[b]))];ends=[];states=0
+            while stack and states<400:
+                node,previous,dist=stack.pop();states+=1
+                nxt=[(n,coords) for n,_,name,coords in self.edges[node] if name==road and n!=previous]
+                if dist>=limit or not nxt:ends.append(self.nodes[node]);continue
+                for n,_ in nxt:stack.append((n,node,dist+meters(self.nodes[node],self.nodes[n])))
+            out.extend(heading(origin,p) for p in ends if meters(origin,p)>1)
+        return out
+
+    def entry_heading_ok(self,a,b,road,bearing,tolerance=67.5):
+        first,*along=self.entry_headings(a,b,road)
+        off=lambda h:abs((h-bearing+180)%360-180)
+        if off(first)<=tolerance:return True
+        # A short sideways bend at the junction is judged along the road; setting off the opposite way never is.
+        return off(first)<135 and any(off(h)<=tolerance for h in along)
+
     def stage_reach(self,start,end,allowed,directed):
         """Index of the last route-book road that can still be followed from start, or None if end is reached."""
         links=collections.defaultdict(list)
@@ -463,13 +491,15 @@ class RoadMap:
         for edge in seq:
             line=[p for p in edge[4] if p]
             if len(line)<2 or meters(line[0],line[-1])<.01:continue
-            if not groups or groups[-1]['road']!=edge[3]:groups.append(dict(road=edge[3],first=line,last=line))
+            if not groups or groups[-1]['road']!=edge[3]:groups.append(dict(road=edge[3],first=line,last=line,start=edge[0],second=edge[1]))
             else:groups[-1]['last']=line
         mismatches=[]
         for index,(group,move) in enumerate(zip(groups,entry)):
             out=heading(group['first'][0],group['first'][1])
             item=dict(road=move.get('road'),step_seq=move.get('step_seq'),dir=move.get('dir'),action=move.get('action'),map_heading=round(out))
-            if move.get('dir') in bearings and abs((out-bearings[move['dir']]+180)%360-180)>67.5:
+            start_node=group.get('start')
+            if move.get('dir') in bearings and not (self.entry_heading_ok(start_node,group['second'],group['road'],bearings[move['dir']])
+                                                     if start_node is not None else abs((out-bearings[move['dir']]+180)%360-180)<=67.5):
                 mismatches.append(dict(item,problem='direction'))
             if index:
                 before=groups[index-1]['last'];delta=(out-heading(before[-2],before[-1])+180)%360-180

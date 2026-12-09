@@ -252,6 +252,28 @@ class SegmentReasonTest(RegressionCase, unittest.TestCase):
         self.assertEqual((out['free_path'], out['stuck_after'], out['stuck_before'], out['one_way']),
                          (False, 'EXAMPLE RD', None, True))
 
+    def test_dir_describes_the_road_entered_not_a_short_curve_at_the_junction(self):
+        # March Rd runs SW into a junction; Donald B. Munro starts with a 12 m bend to the NW, then runs SW.
+        j = offset(A, 300, 225)
+        k = offset(j, 12, 315)
+        far = offset(k, 300, 225)
+        maps = tempfile.TemporaryDirectory()
+        self.addCleanup(maps.cleanup)
+        nodes = [dict(type='node', id=i, lon=p[0], lat=p[1]) for i, p in ((1, A), (2, j), (3, k), (4, far))]
+        ways = [dict(type='way', id=10, nodes=[1, 2], tags=dict(name='March Road', highway='primary')),
+                dict(type='way', id=11, nodes=[2, 3, 4], tags=dict(name='Donald B. Munro Drive', highway='primary'))]
+        Path(maps.name, 'osm-roads.json').write_text(json.dumps(dict(elements=nodes + ways)))
+        roads = RoadMap(maps.name)
+        allowed = [roads.road('MARCH RD'), roads.road('DONALD B. MUNRO DR')]
+        fits = [move(7, 'Right', 'MARCH RD', 'SW', 300), move(8, 'Straight', 'DONALD B. MUNRO DR', 'SW', 312)]
+        line, length = roads.path(1, 4, allowed, moves=fits)
+        self.assertLess(abs(length - 612), 2)                        # routed: DIR judged along the road
+        wrong = [fits[0], move(8, 'Straight', 'DONALD B. MUNRO DR', 'NE', 312)]
+        with self.assertRaises(ValueError):                         # a direction that really differs still fails
+            roads.path(1, 4, allowed, moves=wrong)
+        [m] = roads.explain_leg(1, 4, allowed, wrong)['mismatches']
+        self.assertEqual((m['step_seq'], m['dir']), (8, 'NE'))
+
     def test_a_stop_off_the_first_road_is_explained(self):
         roads = self.roads()
         out = roads.explain_leg(31, 3, ['EXAMPLE ROAD'], [move(2, 'Continue', 'EXAMPLE RD', 'NE', 100)])
