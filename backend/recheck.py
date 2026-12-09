@@ -373,7 +373,10 @@ def check_run(roads, data, inputs):
         if not seg.get('coordinates'):
             reason = seg.get('reason') or 'no_path'
             kind = 'MISSING_ROAD' if reason == 'missing_road_instructions' else 'DISCONNECTED'
-            results[sid] = dict(state='CONFLICT', conflicts=found + [dict(kind=kind, reason=reason)])
+            item = dict(kind=kind, reason=reason)
+            if seg.get('missing_road'):
+                item['road'] = seg['missing_road']  # route-book name of the road the map does not have
+            results[sid] = dict(state='CONFLICT', conflicts=found + [item])
             continue
         res = dict(geometry=seg['coordinates'], road_sequence=seg.get('road_sequence'),
                    distance_m=seg.get('distance_m'))

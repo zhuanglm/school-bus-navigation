@@ -210,6 +210,21 @@ class PerRoadDistanceTest(RegressionCase, unittest.TestCase):
         self.assertTrue(self.open())                                               # the moved stop is checked afresh
 
 
+class SegmentReasonTest(RegressionCase, unittest.TestCase):
+    """A segment the map cannot route says why, naming the route-book road the map lacks."""
+
+    def test_missing_road_is_named(self):
+        self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100),
+                                        move(3, 'Left', 'NOWHERE LANE', 'NW', 50), stop(2, 4, '')])
+        self.pin(0, A, 'a')
+        self.pin(1, C, 'b')
+        self.drain()
+        [issue] = [json.loads(c.detail_json) for c in self.open('MISSING_ROAD')]
+        self.assertEqual((issue['reason'], issue['road']), ('missing_road_instructions', 'NOWHERE LANE'))
+        self.assertEqual([i['detail'].get('road') for i in self.view()['issues'] if i['kind'] == 'MISSING_ROAD'],
+                         ['NOWHERE LANE'])
+
+
 class SchoolDepartureTest(unittest.TestCase):
     """PM run: the school is the first stop. Its position comes from the whole leg to the next stop, as for AM."""
 

@@ -722,7 +722,7 @@ class RoadMap:
             allowed=[];missing=False
             for move in moves:
                 road=self.road(move.get('road',''))
-                if not road:missing=True;break
+                if not road:missing=True;segment['missing_road']=move.get('road');break
                 if not allowed or allowed[-1]!=road:allowed.append(road)
             if missing or not allowed:segment['reason']='missing_road_instructions';continue
             previous=segments[-2] if len(segments)>1 else {}
