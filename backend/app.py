@@ -310,7 +310,8 @@ def create_app(config=None):
                            request.headers.get('Idempotency-Key', ''),
                            dict(body_group=body.get('body_group'),
                                 wheelchair_accessible=body.get('wheelchair_accessible'),
-                                decision=body.get('decision')), snapshot)
+                                decision=body.get('decision'),
+                                baseline_version_id=body.get('baseline_version_id')), snapshot)
         return jsonify(receipt)
 
     @app.get('/api/library')

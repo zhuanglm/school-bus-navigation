@@ -162,8 +162,12 @@ def save_run(engine, cipher, actor_login, job_id, run_index, idem_key, choice, j
     decision = choice.get('decision')
     if decision not in (None, 'KEEP', 'UPDATE'):
         raise StoreError('invalid_decision')
+    # A choice is bound to the baseline whose differences were shown (PRD 6.6).
+    seen = choice.get('baseline_version_id')
+    if decision is not None and (not isinstance(seen, str) or not seen or len(seen) > 64):
+        raise StoreError('baseline_version_required')
     req = request_hash(dict(job=job_id, run=run_index, body_group=body_group, wheelchair=wheelchair,
-                            decision=decision))
+                            decision=decision, baseline=seen))
     resource = f'{job_id}:{run_index}'
     with write_tx(engine) as conn:
         actor = user_id(conn, actor_login)
@@ -184,12 +188,13 @@ def save_run(engine, cipher, actor_login, job_id, run_index, idem_key, choice, j
             raise StoreError('run_parse_failed', 422)
         live = (job or {}).get('result') if job and job.get('owner') == actor_login else None
         receipt = _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, idem_key,
-                                   live['runs'][run_index] if live else None, decision)
+                                   live['runs'][run_index] if live else None, decision, seen)
         _remember(conn, actor, 'save_run', resource, idem_key, req, receipt)
         return receipt
 
 
-def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, operation, run=None, decision=None):
+def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, operation, run=None, decision=None,
+                     seen=None):
     # Restore: the same upload Run already has this actor's open draft.
     if run_row.workspace_version_id:
         draft = conn.execute(select(trip_versions).where(trip_versions.c.id == run_row.workspace_version_id)).first()
@@ -252,10 +257,20 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
             trip_versions.c.trip_id == trip_id, trip_versions.c.created_by == actor,
             trip_versions.c.content_state == 'DRAFT').order_by(trip_versions.c.version_no.desc())).first(), 'OWN_DRAFT'
     pairs = []
+    if decision is not None and seen != (baseline.id if baseline is not None else None):
+        # The baseline changed after the differences were shown (someone published, or the draft went away):
+        # never act on a version the person has not seen. Show the current differences and ask again.
+        differences = None
+        if baseline is not None:
+            from .run_diff import diff as run_diff
+            differences = run_diff(conn, baseline, json.loads(baseline.header_json or '{}'), run, cipher)[0]
+            differences.update(baseline=kind, baseline_version_id=baseline.id)
+        return dict(outcome='NEEDS_DECISION', baseline_changed=True, upload_run_id=run_row.id,
+                    run_index=run_row.run_index, trip_id=trip_id, version_id=None, differences=differences)
     if baseline is not None:
         from .run_diff import diff as run_diff
         differences, pairs = run_diff(conn, baseline, json.loads(baseline.header_json or '{}'), run, cipher)
-        differences['baseline'] = kind
+        differences.update(baseline=kind, baseline_version_id=baseline.id)
         if decision is None:
             return dict(outcome='NEEDS_DECISION', upload_run_id=run_row.id, run_index=run_row.run_index,
                         trip_id=trip_id, version_id=None, differences=differences)

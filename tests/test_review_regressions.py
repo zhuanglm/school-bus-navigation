@@ -11,11 +11,11 @@ from sqlalchemy import select
 from backend.approval import approve
 from backend.db import new_id, utcnow, write_tx
 from backend.db.schema import (conflicts, point_candidates, point_decisions, processing_jobs, version_dates, version_points,
-                               trip_versions, version_segments)
+                               trip_versions, upload_runs, version_segments)
 from backend.map_builder import RoadMap
 from backend.recheck import run_once
 from backend.review import accept_conflict, decide_point
-from backend.store import save_run, update_vehicle, version_view
+from backend.store import StoreError, save_run, update_vehicle, version_view
 from storage_helpers import StorageCase, make_cipher
 
 ORIGIN = (-75.7, 45.4)
@@ -601,7 +601,7 @@ class RouteUpdateTest(RegressionCase, unittest.TestCase):
     """PRD 6.0 / 6.3: an upload that changes a route in use lists the differences; the person keeps or updates."""
 
     def upload(self, job_id, key, time2='7:05 AM', students2=0, decision=None, names2=None, time1='7:00 AM',
-               run_id='SYN.950', login='tester'):
+               run_id='SYN.950', login='tester', seen=None):
         from prototype.road_geometry import meters
         stops = [dict(seq=1, name='MAIN AT FIRST', raw='MAIN AT FIRST', time=time1, students=[],
                       map=dict(status='intersection_candidate', coordinates=A, reference_coordinates=at_distance(A, 10, 0))),
@@ -614,8 +614,12 @@ class RouteUpdateTest(RegressionCase, unittest.TestCase):
         job = dict(owner=login, sha256=job_id[-1] * 64, size=1, result=dict(
             upload_context=dict(authority=dict(code='OSTA'), operator=dict(code='VOYAGO')),
             header=dict(route='V99'), runs=[run], generated=[], schema_version='test'))
+        if decision is not None and seen is None:  # like the page: choose against the differences just shown
+            shown = save_run(self.engine, self.cipher, login, job_id, 0, key + '-look',
+                             dict(body_group='BIG_YELLOW'), job)
+            seen = shown['differences']['baseline_version_id']
         return save_run(self.engine, self.cipher, login, job_id, 0, key,
-                        dict(body_group='BIG_YELLOW', decision=decision), job)
+                        dict(body_group='BIG_YELLOW', decision=decision, baseline_version_id=seen), job)
 
     def versions(self):
         with self.engine.connect() as conn:
@@ -692,6 +696,32 @@ class RouteUpdateTest(RegressionCase, unittest.TestCase):
         self.assertEqual((again['outcome'], again['differences']['baseline']), ('NEEDS_DECISION', 'OWN_DRAFT'))
         kept = self.upload('job-6', 'f2', run_id='SYN.960', time2='7:30 AM', decision='KEEP')
         self.assertEqual((kept['outcome'], kept['version_id']), ('KEPT', mine['version_id']))
+
+    def test_a_choice_made_against_an_older_baseline_is_shown_again_not_applied(self):
+        shown = self.upload('job-2', 'b', time2='7:09 AM')
+        self.assertEqual(shown['differences']['baseline_version_id'], self.active)
+        # Meanwhile a newer version is published.
+        made = self.upload('job-3', 'c', time2='7:06 AM', decision='UPDATE')
+        self.version = made['version_id']
+        self.drain()
+        self.assertEqual(approve(self.engine, 'tester', self.version, self.revision(), 'go2',
+                                 dict(expected_active_version_id=self.active))['lifecycle_state'],
+                         'ACTIVE')
+        before = len(self.versions())
+        for choice in ('UPDATE', 'KEEP'):
+            again = self.upload('job-2', 'b-' + choice, time2='7:09 AM', decision=choice, seen=self.active)
+            self.assertEqual((again['outcome'], again['baseline_changed']), ('NEEDS_DECISION', True))
+            self.assertEqual(again['differences']['baseline_version_id'], made['version_id'])
+            self.assertEqual(len(self.versions()), before)                     # nothing created or kept
+        with self.engine.connect() as conn:
+            run = conn.execute(select(upload_runs).where(upload_runs.c.processing_job_id == 'job-2')).first()
+        self.assertEqual((run.outcome, run.resolved_version_id, run.workspace_version_id), ('PENDING', None, None))
+        done = self.upload('job-2', 'b-ok', time2='7:09 AM', decision='UPDATE', seen=made['version_id'])
+        self.assertEqual(done['outcome'], 'CREATED')
+        draft = next(v for v in self.versions() if v.id == done['version_id'])
+        self.assertEqual(draft.base_version_id, made['version_id'])
+        with self.assertRaises(StoreError):
+            self.upload('job-2', 'b-none', time2='7:09 AM', decision='KEEP', seen='')
 
     def test_keep_leaves_the_version_in_use_untouched(self):
         self.upload('job-2', 'b', time2='7:09 AM')

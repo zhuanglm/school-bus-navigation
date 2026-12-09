@@ -531,11 +531,12 @@ V2.0 的“先查缓存、再调用地理编码服务”和“自动继承并视
 3. **出差异：** 分别与当前有效版本和已审核的待生效版本比较。单独列出：站点增删和换序、学生换站、医疗备注变化、没有生效日期的结构变化。无法确定新旧对应关系的标“无法确定”，不猜。
 4. **决定（已实现）：** 基线按顺序取：`lifecycle_state='ACTIVE'` 的版本 → 最新 `PENDING_EFFECTIVE` 版本 → 本操作者最新的 `content_state='DRAFT'` 版本（`differences.baseline` = `ACTIVE`／`PENDING_EFFECTIVE`／`OWN_DRAFT`）。其他用户的草稿不参与查询结果，也不出现在差异中。没有基线时直接建草稿；有基线且内容不同时，保存接口先返回 `outcome='NEEDS_DECISION'` 和差异，不建草稿，上传 Run 仍为 `PENDING`。用户再次调用保存接口并带 `decision`：
    - `KEEP`：写审计 `UPDATE_DECLINED`（带基线种类），返回 `KEPT`。基线是 ACTIVE／PENDING_EFFECTIVE 时上传 Run 记为 `REUSED`、`resolved_version_id` = 基线，待生效版本不因此启用；基线是 OWN_DRAFT 时上传 Run 记为 `DRAFT`、`workspace_version_id` = 该草稿，回到原草稿继续。
+   - 请求必须同时带 `baseline_version_id`（即 `differences.baseline_version_id`，用户看到的差异所对应的基线），缺少时返回 400 `baseline_version_required`。服务端在同一写事务中重新取基线；与请求不同（期间有人发布、待生效版本变化或原草稿不再存在）时不执行 KEEP／UPDATE，上传 Run 保持 `PENDING`，返回 `outcome='NEEDS_DECISION'`、`baseline_changed=true` 及按最新基线计算的差异（基线已不存在时差异为空，页面请用户重新保存）。基线 ID 计入幂等请求 hash；页面每次重新展示差异后换新的幂等键。
    - `UPDATE`：建立新草稿，`base_version_id` = 当前有效版本（没有则为空，批准时按空基线检查）；待生效版本和原有本人草稿都不改。
    - 选择只能在上传任务有效期内（`JOB_TTL`，默认 30 分钟，进程内存保存，重启即失效）完成；不另存加密的单 Run 中间结构。过期后接口返回 410，页面要求重新上传 PDF。
 
    每个 Run 选替换或不替换；影响未来安排时，对每个受影响的待生效版本选保留、替换或撤销。新 PDF 已含未来调整但没有旧版本时，标“缺少依据”，不自行删站推测当前路线（PRD 6.4）。
-   差异计算（`backend/run_diff.py`）：站点按规范化匹配键（5.3.1）在路线顺序上对齐（最长公共子序列）；不能一一对应的列为删除＋新增，不猜成改名或移动。成对站点比较时间、学生人数（总数和需接车 JK／SK）及到达本站的道路动作序列，输出新旧值；人数相同时，用字段密钥解密旧版本 `version_students` 并与新解析结果逐人比较（姓名＋年级＋学校为身份；标记和备注为细节），只输出 `student_list` 或 `student_details` 变化标记，不输出任何学生字段，有这类标记的站点状态为 `changed`；路线信息比较说明、运行日、站数、人数、起止时间、里程和学校。接口沿用 `POST /api/jobs/{job}/runs/{i}/save`，请求体加 `decision: KEEP|UPDATE`，每次选择用新的幂等键；须在上传任务有效期内完成。
+   差异计算（`backend/run_diff.py`）：站点按规范化匹配键（5.3.1）在路线顺序上对齐（最长公共子序列）；不能一一对应的列为删除＋新增，不猜成改名或移动。成对站点比较时间、学生人数（总数和需接车 JK／SK）及到达本站的道路动作序列，输出新旧值；人数相同时，用字段密钥解密旧版本 `version_students` 并与新解析结果逐人比较（姓名＋年级＋学校为身份；标记和备注为细节），只输出 `student_list` 或 `student_details` 变化标记，不输出任何学生字段，有这类标记的站点状态为 `changed`；路线信息比较说明、运行日、站数、人数、起止时间、里程和学校。接口沿用 `POST /api/jobs/{job}/runs/{i}/save`，请求体加 `decision: KEEP|UPDATE` 和 `baseline_version_id`，每次选择用新的幂等键；须在上传任务有效期内完成。
    更新草稿沿用位置（已实现）：匹配键（站名、方位）相同且前后道路动作都相同的站点（时间或学生变化不影响），复制基线中人工确认的位置为候选（`source_type='INHERITED'`，`evidence.origin='unchanged_from_active'`），`plan_candidates` 优先采用，自动核对结果 `NORMAL / unchanged_from_active`，不写成 CONFIRM；有变化的站点按 5.1 和位置库重新取得候选。
 5. **校准与自审：** 逐点选择、确认及数据库保存按 2.9、5.6–5.7、7.1；保存草稿或确认单点不代替批准整条路线。
 6. **批准：** 按 PRD 7.5 清单检查，任一阻止项未解决就不能批准：必要站点未定位或顺序不明、路线断开或方向冲突、缺少依据、生效日期含义不明、基线已变化。批准时在同一事务里重新检查基线，并编译导航就绪数据。
