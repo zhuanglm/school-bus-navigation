@@ -413,6 +413,26 @@ class RoadMap:
                                  algorithm_version='school-whole-departure-candidate-1',
                                  basis='Route-book road sequence, explicit turns and DIR from the school to the next stop; campus distance walked back from the exit junction. Per-road distance differences remain unresolved review evidence.')
 
+    def stage_reach(self,start,end,allowed,directed):
+        """Index of the last route-book road that can still be followed from start, or None if end is reached."""
+        links=collections.defaultdict(list)
+        for a,edges in self.edges.items():
+            for b,_,name,_ in edges:
+                if name in allowed:
+                    links[(a,name)].append(b)
+                    if not directed:links[(b,name)].append(a)
+        frontier={start}
+        for index,road in enumerate(allowed):
+            seen=set(frontier);todo=list(frontier)
+            while todo:
+                node=todo.pop()
+                for nxt in links[(node,road)]:
+                    if nxt not in seen:seen.add(nxt);todo.append(nxt)
+            if index+1==len(allowed):return None if end in seen else index
+            frontier=seen&self.roads[allowed[index+1]]
+            if not frontier:return index
+        return None
+
     def explain_leg(self,start,end,allowed,moves):
         """Why a leg has no route along the route-book roads, in terms a person can check on the map.
 
@@ -420,17 +440,23 @@ class RoadMap:
         rules, is there a path along the same roads in the same order? If not, which link is missing.
         If so, which entry headings or turns differ from the route book.
         """
-        try:
-            seq=ordered_path(self.edges,self.roads,start,end,allowed)
-        except ValueError as error:
-            first=(moves[0].get('road') if moves else allowed[0]);last=(moves[-1].get('road') if moves else allowed[-1])
-            return dict(free_path=False,error=str(error),first_road=first,last_road=last,start_on_first_road=start in self.roads[allowed[0]],
-                        end_on_last_road=end in self.roads[allowed[-1]],
-                        missing_junctions=[[a,b] for a,b in zip(allowed,allowed[1:]) if not self.roads[a]&self.roads[b]])
         entry=[]
         for move in moves:
             road=self.road(move.get('road',''))
             if not entry or road!=self.road(entry[-1].get('road','')):entry.append(move)
+        label=lambda i:entry[i].get('road') if i<len(entry) else allowed[i]
+        try:
+            seq=ordered_path(self.edges,self.roads,start,end,allowed)
+        except ValueError as error:
+            first=(moves[0].get('road') if moves else allowed[0]);last=(moves[-1].get('road') if moves else allowed[-1])
+            out=dict(free_path=False,error=str(error),first_road=first,last_road=last,start_on_first_road=start in self.roads[allowed[0]],
+                     end_on_last_road=end in self.roads[allowed[-1]],
+                     missing_junctions=[[label(i),label(i+1)] for i,(a,b) in enumerate(zip(allowed,allowed[1:])) if not self.roads[a]&self.roads[b]])
+            directed=self.stage_reach(start,end,allowed,True);undirected=self.stage_reach(start,end,allowed,False)
+            if directed is not None:
+                out.update(stuck_after=label(directed),stuck_before=label(directed+1) if directed+1<len(allowed) else None,
+                           one_way=undirected is None or undirected>directed)
+            return out
         def heading(a,b):return math.degrees(math.atan2((b[0]-a[0])*math.cos(a[1]*math.pi/180),b[1]-a[1]))%360
         bearings={'N':0,'NE':45,'E':90,'SE':135,'S':180,'SW':225,'W':270,'NW':315}
         groups=[]

@@ -241,6 +241,17 @@ class SegmentReasonTest(RegressionCase, unittest.TestCase):
         self.drain()                                                # an open item is checked again, not doubled
         self.assertEqual(len(self.open('DISCONNECTED')), 1)
 
+    def test_a_one_way_road_is_named_as_the_break(self):
+        maps = tempfile.TemporaryDirectory()
+        self.addCleanup(maps.cleanup)
+        nodes = [dict(type='node', id=i, lon=p[0], lat=p[1]) for i, p in ((1, A), (2, B), (3, C))]
+        ways = [dict(type='way', id=10, nodes=[1, 2, 3], tags=dict(name='Example Road', highway='residential',
+                                                                    oneway='yes'))]
+        Path(maps.name, 'osm-roads.json').write_text(json.dumps(dict(elements=nodes + ways)))
+        out = RoadMap(maps.name).explain_leg(3, 1, ['EXAMPLE ROAD'], [move(2, 'Continue', 'EXAMPLE RD', 'SW', 200)])
+        self.assertEqual((out['free_path'], out['stuck_after'], out['stuck_before'], out['one_way']),
+                         (False, 'EXAMPLE RD', None, True))
+
     def test_a_stop_off_the_first_road_is_explained(self):
         roads = self.roads()
         out = roads.explain_leg(31, 3, ['EXAMPLE ROAD'], [move(2, 'Continue', 'EXAMPLE RD', 'NE', 100)])
