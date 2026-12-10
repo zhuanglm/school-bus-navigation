@@ -8,7 +8,7 @@ after that commit; it never means the route was checked or approved.
 import json
 import math
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from .db import new_id, utcnow, write_tx
 from .db.schema import (POINT_ROLES, conflicts, manual_edits, point_candidates, point_decisions, processing_jobs,
@@ -290,8 +290,15 @@ def checks(engine, actor_login, version_id):
                                  ('NOT_CHECKED', 'STALE', 'FAILED') else 'STALE',
                                  current=current, checked_at=seg.checked_at, input_revision=seg.input_revision))
         jobs = [dict(id=j.id, state=j.state, input_revision=j.input_revision, error_code=j.error_code,
-                     created_at=j.created_at, finished_at=j.finished_at)
+                     created_at=j.created_at, started_at=j.started_at, finished_at=j.finished_at)
                 for j in conn.execute(select(processing_jobs).where(
                     processing_jobs.c.kind == 'ROUTE_RECHECK', processing_jobs.c.version_id == v.id)
                     .order_by(processing_jobs.c.created_at.desc()).limit(5))]
+        for job in jobs:
+            if job['state'] == 'QUEUED':   # checks of any Run the worker takes first (counts only, nothing else)
+                job['queue_ahead'] = conn.execute(select(func.count()).select_from(processing_jobs).where(
+                    processing_jobs.c.kind == 'ROUTE_RECHECK', processing_jobs.c.id != job['id'],
+                    (processing_jobs.c.state == 'RUNNING') | ((processing_jobs.c.state == 'QUEUED') &
+                                                             (processing_jobs.c.created_at < job['created_at']))
+                )).scalar()
         return dict(draft_revision=v.draft_revision, segments=segments, jobs=jobs)

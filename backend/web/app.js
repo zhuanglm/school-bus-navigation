@@ -7,7 +7,7 @@ let lang='zh',data=null,currentJob=null,selected=0,busy=false,statusKey='';
 const $=s=>document.querySelector(s),t=k=>words[lang][k]||words[lang].error;
 // All PDF-origin strings are inserted with textContent, never HTML.
 function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
-function status(key,error=false){statusKey=key;$('#status').textContent=t(key);$('#status').className=error?'error':'';}
+function status(key,error=false){statusKey=key;$('#status').textContent=t(key);$('#status').className=error?'error':key==='busy'?'busy':'';}
 function table(head,rows){const wrap=el('div',undefined,'table-wrap'),tab=el('table'),tr=el('tr');head.forEach(h=>tr.append(el('th',h)));const thead=el('thead');thead.append(tr);tab.append(thead);const body=el('tbody');rows.forEach(values=>{const row=el('tr');values.forEach(v=>row.append(el('td',v??'—')));body.append(row);});tab.append(body);wrap.append(tab);return wrap;}
 function details(title,text){const box=el('details');box.append(el('summary',title),el('pre',text));return box;}
 const labelFor=v=>v===true?t('wc_yes'):v===false?t('wc_no'):t('wc_unknown');

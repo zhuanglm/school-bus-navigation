@@ -230,6 +230,21 @@ class PointReviewTest(ReviewFixture, unittest.TestCase):
         self.assertEqual(self.segment().input_revision, self.revision())
         self.assertEqual(self.segment().check_state, 'CONFLICT')  # 300 m against a 100 m route-book step
 
+    def test_checks_report_the_queue_position_for_a_progress_bar(self):
+        from backend.db import new_id, utcnow
+        from backend.db.schema import processing_jobs
+        with write_tx(self.engine) as conn:   # an earlier check the worker is busy with
+            conn.execute(processing_jobs.insert().values(
+                id=new_id(), kind='ROUTE_RECHECK', state='RUNNING', owner_id=conn.execute(
+                    select(processing_jobs.c.owner_id)).scalar(), version_id=self.version, input_revision=0,
+                created_at='2000-01-01T00:00:00+00:00', started_at=utcnow()))
+        self.place(self.points[0], 0, 'a')
+        checks = self.client.get(f'/api/versions/{self.version}/checks').get_json()
+        [queued] = [j for j in checks['jobs'] if j['state'] == 'QUEUED']
+        self.assertEqual(queued['queue_ahead'], 1)
+        running = [j for j in checks['jobs'] if j['state'] == 'RUNNING']
+        self.assertTrue(running[0]['started_at'])
+
     def test_missing_map_fails_visibly(self):
         self.place(self.points[0], 0, 'a')
         self.place(self.points[1], 100, 'b')
