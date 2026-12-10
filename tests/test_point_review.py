@@ -190,7 +190,9 @@ class PointReviewTest(ReviewFixture, unittest.TestCase):
 
     def test_road_gaps_cannot_be_accepted(self):
         self.place(self.points[0], 0, 'a')  # second point still unlocated
-        self.drain()
+        # One check only: it reports the gap, and offers the second point a route-book candidate that the
+        # following check would route through.
+        run_once(self.engine, self.roads)
         [gap] = self.open_conflicts('UNLOCATED') and [c for c in self.open_conflicts('UNLOCATED')
                                                        if c.object_type == 'SEGMENT']
         response = self.client.post(f'/api/versions/{self.version}/conflicts/{gap.id}/accept',
@@ -288,9 +290,12 @@ class PointReviewTest(ReviewFixture, unittest.TestCase):
         self.assertEqual(len(rederived), 1)
         self.assertAlmostEqual(rederived[0]['coordinates'][0], along(100)[0], places=5)
         self.assertEqual((stop['location_state'], stop['map']['coordinates']), ('CONFIRMED', along(300)))
-        self.assertEqual([c.object_id for c in self.open_conflicts('BASELINE_CHANGED')], [stop2])
+        # Stop 1 had no position when saved; a check offered it the route-book position back from stop 2,
+        # so placing it 200 m from there is flagged on stop 1 as well.
+        self.assertEqual(sorted(c.object_id for c in self.open_conflicts('BASELINE_CHANGED')),
+                         sorted([stop2, self.points[0]]))
         self.place(stop2, 100, 'b2')
-        self.assertEqual(self.open_conflicts('BASELINE_CHANGED'), [])
+        self.assertNotIn(stop2, [c.object_id for c in self.open_conflicts('BASELINE_CHANGED')])
 
     def test_other_users_and_frozen_versions_cannot_decide(self):
         from backend.db.seed import seed

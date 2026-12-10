@@ -490,7 +490,7 @@ OSM 常把转弯画成两条有名道路之间几米长的无名路段（例如�
 
 位置比较按 `match_m=30`、`high_m=100` 分级：不超过 30 米为相符，30–100 米为核对提示，超过 100 米为重点偏差。原始距离和双方坐标始终保留，分级不自动批准行程。30 米仅是位置比较容差，不作为合并道路、忽略进出站方向、路侧或入口差异的依据，更不能放宽掉头约束；空间比较和路线拓扑／转向校验分别执行。
 
-路书推算（`infer_missing_stops`）对所有地图定位不到的站点执行，包括路口里有道路地图上没有或不相交的路口站（`road_not_in_local_map`、`intersection_not_found`）。推算落点的道路依次取：学校入口路 → 门牌所在街道 → 路书到达本站的道路（`arrival_road`，没有时取离开本站的道路）；该道路地图上也没有时不推算。锚点只用本次地图原本定位到的前后站，避免误差累积。推算不出时在站点上记录 `inference_error`（`no_located_neighbour`、`route_book_road_not_in_map`、`route_book_distance_not_on_map`、`inference_search_or_distance_limit`），并随 UNLOCATED 问题显示在审核页。
+路书推算（`infer_missing_stops`）对所有地图定位不到的站点执行，包括路口里有道路地图上没有或不相交的路口站（`road_not_in_local_map`、`intersection_not_found`）。推算落点的道路依次取：学校入口路 → 门牌所在街道 → 路书到达本站的道路（`arrival_road`，没有时取离开本站的道路）；该道路地图上也没有时不推算。锚点只用本次地图原本定位到的前后站，避免误差累积。推算不出时在站点上记录 `inference_error`（`no_located_neighbour`、`route_book_road_not_in_map`、`route_book_distance_not_on_map`、`inference_search_or_distance_limit`），并随 UNLOCATED 问题显示在审核页。重检时，没有人工选择也没有计划候选的点会取本次定位／推算的结果作为新候选（证据标 `found_on_recheck`，记录锚点依赖），否则用当前原因更新其 UNLOCATED 问题；这样规则改进前保存的草稿重检后也能得到候选。
 
 位置比较作为独立结果保存：`location_comparison` 至少包含地图参考坐标与来源、路书候选坐标/候选集合、相距米数、状态及 `route_book_is_plan_authority` 策略。地理编码已返回坐标时同样执行检查，不能因建筑中心有坐标而跳过路书推算。具备转向控制点时优先从真实道路交点按路书距离/方向定位，减少对地址搜索点的依赖；保留前后锚点比较依据，不把地图几何下的推算分歧表述为原始 GPS 测量被修改。
 

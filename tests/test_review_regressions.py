@@ -124,6 +124,39 @@ class ArrivalHeadingTest(RegressionCase, unittest.TestCase):
                             dict(text='distance looked close'))
 
 
+class RecheckFindsUnlocatedTest(RegressionCase, unittest.TestCase):
+    """A draft saved before a stop could be placed gets the builder's current result on recheck."""
+
+    def candidates(self, index):
+        return [c for c in self.view()['run']['stops'][index]['candidates'] if not c.get('reference_only')]
+
+    def test_recheck_offers_a_route_book_position_for_an_unlocated_intersection(self):
+        from prototype.road_geometry import meters
+        # Saved with no map result (as before intersection stops were inferred): stop 2 is unlocated.
+        self.save(['EXAMPLE AT FIRST', 'EXAMPLE AT MISSING LANE'], [
+            stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')])
+        self.assertEqual(self.candidates(1), [])
+        self.pin(0, A, 'a')
+        self.drain()
+        [found] = self.candidates(1)
+        self.assertLess(meters(found['coordinates'], B), 2)
+        self.assertEqual(found['source_type'], 'ROUTE_BOOK_DISTANCE')
+        self.assertEqual([c for c in self.open('UNLOCATED') if c.object_id == self.points[1]], [])
+        [segment] = self.segments()
+        self.assertEqual(segment.check_state, 'PASSED', [json.loads(c.detail_json) for c in self.open()])
+
+    def test_recheck_records_why_a_stop_is_still_unlocated(self):
+        self.save(['EXAMPLE AT FIRST', 'NOWHERE AT MISSING LANE'], [
+            stop(1, 1, ''), move(2, 'Continue', 'NOWHERE RD', 'NE', 100), stop(2, 3, '')])
+        self.pin(0, A, 'a')
+        self.drain()
+        self.assertEqual(self.candidates(1), [])
+        [unlocated] = [c for c in self.open('UNLOCATED') if c.object_id == self.points[1]]
+        detail = json.loads(unlocated.detail_json)
+        self.assertEqual(detail['reason'], 'road_not_in_local_map')
+        self.assertEqual(detail['inference_error'], 'route_book_road_not_in_map')
+
+
 class SchoolAccessTest(RegressionCase, unittest.TestCase):
     def test_school_access_road_known_to_the_preview_is_known_to_the_recheck(self):
         self.save(['FIRST', 'DEMO SCHOOL ACC'], [
@@ -1275,7 +1308,8 @@ class PendingDependantsTest(RegressionCase, unittest.TestCase):
         self.pin(0, A, 'a')
         self.vehicle('v')  # replaces the queued job before the worker runs
         self.drain()
-        self.assertEqual([c.object_id for c in self.open('BASELINE_CHANGED')], [self.points[1]])
+        # Stop 1 was offered the route-book position back from stop 2 (100 m), so A is flagged as well.
+        self.assertEqual(sorted(c.object_id for c in self.open('BASELINE_CHANGED')), sorted(self.points))
 
     def test_change_while_the_job_runs_keeps_dependant_work(self):
         self.pin(0, A, 'a')
@@ -1286,7 +1320,8 @@ class PendingDependantsTest(RegressionCase, unittest.TestCase):
 
         run_once(self.engine, factory)
         self.drain()
-        self.assertEqual([c.object_id for c in self.open('BASELINE_CHANGED')], [self.points[1]])
+        # Stop 1 was offered the route-book position back from stop 2 (100 m), so A is flagged as well.
+        self.assertEqual(sorted(c.object_id for c in self.open('BASELINE_CHANGED')), sorted(self.points))
         with self.engine.connect() as conn:
             row = conn.execute(select(version_points).where(version_points.c.id == self.points[1])).one()
         self.assertEqual([row.selected_lon, row.selected_lat], C)  # never moved

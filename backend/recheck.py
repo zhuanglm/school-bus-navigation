@@ -474,6 +474,44 @@ def _derive_dependents(roads, built, data, changed, candidates):
     return out
 
 
+def _found_for_unlocated(built, data):
+    """Points still without a plan candidate that the current builder can now place or explain.
+
+    A draft saved before a locating rule improved (e.g. route-book inference for intersection stops) keeps
+    its unlocated points; a recheck offers what the builder finds now, as an unconfirmed candidate, and
+    otherwise records the current reason. Nothing chosen by a person is touched.
+    """
+    from .store import CANDIDATE_SOURCE
+    stops = {s['seq']: s for s in built['stops']}
+    out = []
+    for seq, point in data['points'].items():
+        stop = stops.get(seq)
+        if stop is None or point.selected_lon is not None or plan_candidates(data['candidates'].get(point.id, [])):
+            continue
+        location = stop.get('map') or {}
+        if location.get('status') == 'fixed_position':
+            location = location.get('original_location') or {}
+        found = []
+        if location.get('coordinates') and location.get('status') in CANDIDATE_SOURCE:
+            found.append((location['coordinates'], CANDIDATE_SOURCE[location['status']]))
+        for coords in location.get('candidates') or []:
+            coords = coords.get('coordinates') if isinstance(coords, dict) else coords
+            if coords:
+                found.append((coords, 'INTERSECTION' if location.get('reason') == 'multiple_intersections'
+                              else 'ROUTE_BOOK_DISTANCE'))
+        evidence = {k: location.get(k) for k in ('status', 'reason', 'basis', 'algorithm_version',
+                                                 'location_comparison', 'review_required',
+                                                 'not_independent_validation') if k in location}
+        inference = location.get('inference') or {}
+        if inference.get('anchor_stop') is not None:
+            evidence.update(anchor_stop=inference['anchor_stop'], backwards=inference.get('backwards'))
+        evidence['found_on_recheck'] = True
+        reason = {k: location[k] for k in ('roads', 'inference_error') if location.get(k)}
+        reason['reason'] = location.get('reason') or location.get('status')
+        out.append((point, found, evidence, location.get('algorithm_version'), reason))
+    return out
+
+
 def _write_point_auto(conn, v, data, now):
     """Record the automatic location result of every point, separately from any human decision."""
     # UNLOCATED / MULTI_CANDIDATE only restate the candidate count, which is judged here from the current
@@ -521,12 +559,14 @@ def run_once(engine, roads_factory, network=None):
         log.exception('road map unavailable')
         roads = None
     derived = []
+    unlocated = []
     if roads is None:
         results = {sid: dict(state='FAILED', error='map_unavailable', conflicts=[]) for sid in inputs}
     else:
         try:
             results, built = check_run(roads, data, inputs)
             derived = _derive_dependents(roads, built, data, set(_points_of(job)), candidates)
+            unlocated = _found_for_unlocated(built, data)
         except Exception:  # noqa: BLE001 - a failed check is visible and retryable, never a pass
             log.exception('route check failed')
             results = {sid: dict(state='FAILED', error='check_failed', conflicts=[]) for sid in inputs}
@@ -613,6 +653,24 @@ def run_once(engine, roads_factory, network=None):
                         detail_json=json.dumps(dict(anchor_stop=seq, nearest_m=round(min(near), 1) if near else None,
                                                     acceptable=False)),
                         input_revision=job.input_revision, created_at=now))
+        for point, found, evidence, algorithm, reason in unlocated:
+            labels = 'abcdefghijklmnopqrstuvwxyz'
+            seq = next(k for k, p in data['points'].items() if p.id == point.id)
+            for i, (coords, source) in enumerate(found):
+                conn.execute(point_candidates.insert().values(
+                    id=new_id(), version_id=v.id, point_id=point.id, lon=coords[0], lat=coords[1],
+                    source_type=source, label=f'{seq}{labels[i]}' if len(found) > 1 else str(seq),
+                    source_step_seq=point.step_seq, evidence_json=json.dumps(evidence),
+                    algorithm_version=algorithm, input_revision=job.input_revision, created_at=now))
+            if found:
+                rederived_auto = True
+            else:   # still unlocated: show the current reason, not the one from when the draft was saved
+                for c in conn.execute(select(conflicts.c.id).where(
+                        conflicts.c.version_id == v.id, conflicts.c.object_type == 'POINT',
+                        conflicts.c.object_id == point.id, conflicts.c.kind == 'UNLOCATED',
+                        conflicts.c.state == 'OPEN')):
+                    conn.execute(conflicts.update().where(conflicts.c.id == c.id).values(
+                        detail_json=json.dumps(reason)))
         data['candidates'] = {}  # re-read: candidates may have been added above
         for c in conn.execute(select(point_candidates).where(point_candidates.c.version_id == v.id)
                               .order_by(point_candidates.c.created_at, point_candidates.c.id)):
