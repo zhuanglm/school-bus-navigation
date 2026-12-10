@@ -397,13 +397,19 @@ V2.0 的“先查缓存、再调用地理编码服务”和“自动继承并视
 
 ### 5.2.1 学校为第一站（下午班，已实现）
 
-学校为最后一站时，`infer_school_from_whole_approach` 从上一站沿整段路书道路路由到学校入口路，再沿入口路走路书距离。学校为第一站时用对称的 `infer_school_from_whole_departure`：从入口路与第一条公共道路的每个交点出发，按路书道路、DIR、转向路由到下一站（总长容差 max(20 m, 2%+舍入)），再从交点逆着行驶方向沿入口路走回路书距离（反向边，遵守单向）；只有唯一结果时作为待审核候选（`school-whole-departure-candidate-1`），否则保持未定位。逐路距离差作为证据保留，不放行。
+学校为最后一站时，`infer_school_from_whole_approach` 从上一站沿整段路书道路路由到学校入口路，再沿入口路走路书距离。学校为第一站时用对称的 `infer_school_from_whole_departure`：从入口路与第一条公共道路的每个交点出发，按路书道路、DIR、转向路由到下一站（总长容差 max(20 m, 2%+舍入)），再从交点逆着行驶方向沿入口路走回路书距离（反向边，遵守单向）。逐路距离差作为证据保留，不放行。
+
+候选与原因（`school-whole-*-candidate-2`，2026-12-10）：每个交点都记入 `school_inference.attempts`，写明结果：`candidate`（符合）、`distance`（总长超出容差，但在 max(2×容差, 10% 路书长度) 内）、`distance_far`（相差更大）、`no_route`（按路书道路、DIR、转向走不到下一站）、`entrance_only`／`exit_only`（入口路在该交点是单向进校／出校，不能从这里出校／进校）、`campus_walk`、`campus_route`。容差内的候选优先；只有唯一一个时作为待审核候选。容差内没有、而 `distance` 候选只有一个时，它仍作为候选保留，标 `outside_tolerance` 和距离待核对，不直接丢弃。没有候选或有多个时保持未定位，`school_inference.reason` 为 `no_candidate`／`several_candidates`，地图和弹窗逐个交点列出原因。
 
 ### 5.2.1a 路书方向（DIR）的判定
 
 DIR 是进入这条路时的方向。路口处 OSM 几何常有一小段弯（例如从 March Rd 直行进入 Donald B. Munro Dr 时，开头约十几米偏向 NW，之后才是 SW）。判定规则（`RoadMap.entry_heading_ok`）：进入后第一段几何与 DIR 相差 ≤67.5° 即符合；否则，若第一段只是向侧面偏（相差 <135°），再沿同一条路向前 50 米取方向，≤67.5° 也算符合。第一段方向相反（≥135°）一律不符合，所以环形路不会被当成反方向出发。诊断（5.2.2）用同一规则。
 
 DIR 用来在多条可走的路之间选对的那条。如果按路书道路顺序，从这个路口进入下一条路只有一个走法（除了原路返回），DIR 改变不了路线：按地图唯一走法连接，并在路线检查里写明“路书写 X，地图上从这个路口只能朝 Y 走”（`dir_notes`，不阻止批准）。从站点出发（第一条路）和路口有两个以上走法时，DIR 仍然必须符合。转向动作（左／右）和禁止掉头的规则不变。
+
+### 5.2.1c 路口的无名连接段（2026-12-10）
+
+OSM 常把转弯画成两条有名道路之间几米长的无名路段（例如分隔车道之间穿过中央隔离带的连接段）。路书只写道路名，所以按名字找路时这段被排除，路线只能绕到另一侧再回来，左转被判成右转（ISA.101 第 6 步，TERRY FOX DR 转 OLD SECOND LINE RD，连接段约 10.9 米）。`RoadMap.junction_links`：起止都在有名道路节点上、总长 ≤30 米、无名、非 service（车道、校内环路、停车场不算）的有向路段链，视为路口的一部分，只能用于从路书一条路换到下一条路（`ordered_path(..., links=)`）。单向照常遵守；转向仍从连接段之前那条路的方向算；逐道路距离把连接段长度算入前一条路（`fold_links`）；诊断（`explain_leg`、`stage_reach`）用同一规则。转向和 DIR 检查本身不放宽。
 
 ### 5.2.1b 路书走不通时用导航补齐（产品负责人 2026-12-09 决定）
 
@@ -415,7 +421,7 @@ DIR 用来在多条可走的路之间选对的那条。如果按路书道路顺�
 
 ### 5.2.2 路段检查原因
 
-找不到路线的路段在路线检查行和待办项直接写明原因：地图数据缺少路书道路（`MISSING_ROAD / missing_road_instructions`，带路书道路名 `road`）、站点不在路书道路上（`point_not_on_route_book_road`，带站号）、端点未定位、沿路书道路不连通（`DISCONNECTED`，单向／方向／转向不符）。所有原因代码都有文字（`ordered_path_not_found`、`search_limit`、`entrance_or_curb_needs_review` 等），未列出的退回问题类别名，绝不留空。路由失败时 `RoadMap.explain_leg` 另给诊断：不按 DIR／转向规则时这些道路按顺序是否连通；不连通时指出起点是否在第一条路书道路上、终点是否在最后一条上、哪两条路在地图上没有交点；连通时列出哪一步的进入方向或转角与路书不符（路书方向、地图方向、转角度数）。诊断只用于说明，不生成路线。重检任务对输入未变且没有 OPEN 问题的路段保留原结果；有 OPEN 问题的路段重新检查，但输入未变时不重复生成已被人确认的同类问题。
+找不到路线的路段在路线检查行和待办项直接写明原因：地图数据缺少路书道路（`MISSING_ROAD / missing_road_instructions`，带路书道路名 `road`）、站点不在路书道路上（`point_not_on_route_book_road`，带站号）、端点未定位、沿路书道路不连通（`DISCONNECTED`，单向／方向／转向不符）。所有原因代码都有文字（`ordered_path_not_found`、`search_limit`、`entrance_or_curb_needs_review` 等），未列出的退回问题类别名，绝不留空。路由失败时 `RoadMap.explain_leg` 另给诊断：不按 DIR／转向规则时这些道路按顺序是否连通；不连通时指出起点是否在第一条路书道路上、终点是否在最后一条上、哪两条路在地图上没有交点；连通时列出哪一步的进入方向或转角与路书不符（路书方向、地图方向；转弯写成左转／右转／直行／掉头）。诊断只用于说明，不生成路线。重检任务对输入未变且没有 OPEN 问题的路段保留原结果；有 OPEN 问题的路段重新检查，但输入未变时不重复生成已被人确认的同类问题。
 
 ### 5.3 校准继承
 
@@ -438,6 +444,7 @@ DIR 用来在多条可走的路之间选对的那条。如果按路书道路顺�
 索引：`(authority_id, match_key)`。
 
 - **写入：** `decide_point` 每次决定后调用 `record_point`：先退役该路点的旧条目；若当前是人工 CONFIRM，再写入新条目。自动正常不写入。`manage build-location-library` 从全部人工确认点建库并作用到所有草稿。
+- **上传预览（2026-12-10）：** 上传时运输局和公司已核对后，预览进程（`parser_worker --authority CODE`，用应用的数据库只读）按同样的匹配键在该运输局的库中查找（`preview_positions`），在地图定位前接入：命中唯一位置时站点显示为 `library_candidate`（`reference_status='library'`，不被路书推算移动），能贴上本站的路书道路时相邻路段经过它路由；贴不上时仍显示，并写明“不在本次路书道路上”。地图自己的定位结果保存在 `original_location`。是否符合本次路书、相邻路段是否连通分别检查，检查失败不隐藏候选。多个不同位置时列出（`library_candidates`），由人选择。库不可用时照常出图，结果标 `library_unavailable`。保存时库候选照旧由 `apply` 写入，地图候选取自 `original_location`。
 - **读取：** 保存新 Run 时（以及建库命令对已有草稿）调用 `apply`：对未确认的站点按匹配键在同一运输局内精确匹配，命中条目以 `source_type='INHERITED'`、`evidence.origin='location_library'` 写入 `point_candidates`（沿用现有来源枚举，避免重建带触发器的表），证据含条目、来源版本、确认时间和方向是否相同；1 米内重复条目只给一次。冻结版本不变。
 - **优先：** `plan_candidates` 在存在库候选时只取库候选作为计划位置，路线检查按它进行；地图参考照常比较。`point_auto` 把库候选与本 Run 自己的候选（`own_candidates`，不含库和地图参考）比较：最近距离 ≤30 米且到达方向相同（双方已知）→ `NORMAL / library_agrees`；否则 `REVIEW`，原因 `library_offset`、`library_direction_differs` 或 `library_without_own_position`，库候选预先选中待人工确认。自动结果不写成 CONFIRM，也不写入库。规则 `point-30m-2`。多个相距超过 1 米的库条目时按多候选处理，由人选择。
 - **不加密：** 门牌地址以明文保存（产品负责人 2026-12-08 决定）。学生字段加密（8.2.1）不变。

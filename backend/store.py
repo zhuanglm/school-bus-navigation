@@ -477,6 +477,9 @@ def _conflict(conn, version, object_type, object_id, kind, blocking=True, **deta
 
 def _write_point(conn, version, stop, stop_id, step_seq):
     location = stop.get('map') or {}
+    if location.get('status') == 'library_candidate':
+        # The library position is offered again on save (location_library.apply); keep the map's own result too.
+        location = location.get('original_location') or {}
     point = new_id()
     conn.execute(version_points.insert().values(
         id=point, version_id=version, point_role='STOP', stop_id=stop_id, step_seq=step_seq,

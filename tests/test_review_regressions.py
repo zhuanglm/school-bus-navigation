@@ -359,7 +359,7 @@ class NavigationBridgeTest(RegressionCase, unittest.TestCase):
 class SchoolDepartureTest(unittest.TestCase):
     """PM run: the school is the first stop. Its position comes from the whole leg to the next stop, as for AM."""
 
-    def build(self, steps, names):
+    def build(self, steps, names, oneway=False):
         maps = tempfile.TemporaryDirectory()
         self.addCleanup(maps.cleanup)
         d, b2 = offset(C, 80, 135), offset(A, 150, 45)
@@ -372,7 +372,7 @@ class SchoolDepartureTest(unittest.TestCase):
         ways = [dict(type='way', id=10, nodes=[1, 2, 5, 3], tags=dict(name='Example Road', highway='residential')),
                 dict(type='way', id=11, nodes=[3, 4], tags=dict(name='Second Street', highway='residential')),
                 dict(type='way', id=12, nodes=[4, 6], tags=dict(name='Third Street', highway='residential')),
-                dict(type='way', id=20, nodes=[2, 30, 31, 32, 5], tags=dict(highway='service'))]
+                dict(type='way', id=20, nodes=[2, 30, 31, 32, 5], tags=dict(highway='service', **({'oneway': 'yes'} if oneway else {})))]
         Path(maps.name, 'osm-roads.json').write_text(json.dumps(dict(elements=nodes + ways)))
         run = dict(run='SYN.105', steps=steps, stops=[dict(seq=i + 1, name=n, raw=n, time='2:25 PM', students=[])
                                                       for i, n in enumerate(names)])
@@ -386,7 +386,7 @@ class SchoolDepartureTest(unittest.TestCase):
                           stop(2, 5, '')], ['DEMO SCHOOL ACC', 'SECOND AT THIRD'])
         school = run['stops'][0]['map']
         self.assertEqual((school['status'], school['algorithm_version']),
-                         ('distance_inferred_candidate', 'school-whole-departure-candidate-1'))
+                         ('distance_inferred_candidate', 'school-whole-departure-candidate-2'))
         self.assertLess(meters(school['coordinates'], offset(B, 40, 315)), 1)   # 40 m in from the right driveway
         self.assertTrue(school['review_required'])
         self.assertEqual([(r['road'], r['expected_m']) for r in school['school_departure']['per_road']],
@@ -398,7 +398,30 @@ class SchoolDepartureTest(unittest.TestCase):
         run = self.build([stop(1, 1, ''), move(2, 'Continue', 'DEMO SCHOOL ACC', 'SE', 40),
                           move(3, 'Left', 'EXAMPLE RD', 'NE', 300), move(4, 'Right', 'SECOND ST', 'SE', 62),
                           stop(2, 5, '')], ['DEMO SCHOOL ACC', 'SECOND AT THIRD'])
-        self.assertNotEqual(run['stops'][0]['map']['status'], 'distance_inferred_candidate')
+        school = run['stops'][0]['map']
+        self.assertNotEqual(school['status'], 'distance_inferred_candidate')
+        # Both driveways were tried; the review page is told why neither fits.
+        self.assertEqual(school['school_inference']['reason'], 'no_candidate')
+        self.assertEqual([a['reason'] for a in school['school_inference']['attempts']], ['distance_far', 'distance_far'])
+
+    def test_a_driveway_a_little_outside_the_tolerance_is_kept_for_review(self):
+        run = self.build([stop(1, 1, ''), move(2, 'Continue', 'DEMO SCHOOL ACC', 'SE', 40),
+                          move(3, 'Left', 'EXAMPLE RD', 'NE', 140), move(4, 'Right', 'SECOND ST', 'SE', 62),
+                          stop(2, 5, '')], ['DEMO SCHOOL ACC', 'SECOND AT THIRD'])
+        school = run['stops'][0]['map']
+        self.assertEqual(school['status'], 'distance_inferred_candidate')
+        self.assertTrue(school['school_departure']['outside_tolerance'])
+        self.assertTrue(school['distance_review_required'])
+        self.assertEqual(school['school_inference']['reason'], 'outside_tolerance')
+        self.assertEqual(sorted(a['reason'] for a in school['school_inference']['attempts']), ['distance', 'distance_far'])
+
+    def test_an_entrance_only_driveway_is_not_a_way_out(self):
+        # One-way loop: in at the first driveway, out at the second. The route book fits the first one.
+        run = self.build([stop(1, 1, ''), move(2, 'Continue', 'DEMO SCHOOL ACC', 'SE', 40),
+                          move(3, 'Left', 'EXAMPLE RD', 'NE', 118), move(4, 'Right', 'SECOND ST', 'SE', 62),
+                          stop(2, 5, '')], ['DEMO SCHOOL ACC', 'SECOND AT THIRD'], oneway=True)
+        reasons = [a['reason'] for a in run['stops'][0]['map']['school_inference']['attempts']]
+        self.assertIn('entrance_only', reasons)
 
 
 class RepeatedRoadTest(RegressionCase, unittest.TestCase):
@@ -801,6 +824,48 @@ class LocationLibraryTest(RegressionCase, unittest.TestCase):
     def test_library_position_from_another_direction_waits_for_a_person(self):
         self.assertEqual(self.library_review(at_distance(A, 5, 90), heading='SW')[:2],
                          ('NEEDS_REVIEW', 'library_direction_differs'))
+
+    def test_upload_preview_offers_the_library_position_first(self):
+        from backend.location_library import preview_positions
+        from backend.map_builder import add_maps
+        self.save_named('SYN.940', ['ST ISABEL SCHOOL ACC', '1030 OLD CARP RD'], 'a')
+        self.pin(0, A, 'c')                                  # confirmed on a saved Run: now in the library
+        stops = [dict(seq=1, name='St Isabel School Access (65)', raw='St Isabel School Access (65)', students=[]),
+                 dict(seq=2, name='9 OTHER ST', raw='9 OTHER ST', students=[])]
+        run = dict(run='SYN.941', steps=[stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')],
+                   stops=stops)
+        with self.engine.connect() as conn:
+            places = preview_positions(conn, 'OSTA', [run])
+            self.assertEqual(preview_positions(conn, 'NO-SUCH-AUTHORITY', [run]), {})
+        self.assertEqual(list(places), ['SYN.941'])
+        self.assertEqual(list(places['SYN.941']), [1])         # only the school has a library position
+        add_maps(dict(runs=[run]), library=places)
+        school = run['stops'][0]['map']
+        self.assertEqual(school['status'], 'library_candidate')
+        self.assertEqual(school['coordinates'], A)
+        self.assertTrue(school['review_required'])
+        self.assertIn('original_location', school)
+        # The next stop cannot be located and the leg is not routed, but the library position stays shown.
+        self.assertNotIn('coordinates', run['stops'][1]['map'])
+        self.assertNotIn('coordinates', run['map']['segments'][0])
+        # Saving the preview offers the library position once, as for any draft.
+        job = dict(owner='tester', sha256='e' * 64, size=1, result=dict(
+            upload_context=dict(authority=dict(code='OSTA'), operator=dict(code='VOYAGO')),
+            header=dict(route='V99'), runs=[dict(run, description='AM', checks=dict(ok=True))], generated=[],
+            schema_version='test'))
+        self.version = save_run(self.engine, self.cipher, 'tester', 'e', 0, 'e', dict(body_group='BIG_YELLOW'),
+                                job)['version_id']
+        offered = [c for c in self.view()['run']['stops'][0]['candidates'] if c['library']]
+        self.assertEqual([c['coordinates'] for c in offered], [A])
+
+    def test_preview_without_the_library_still_builds_the_map(self):
+        from unittest import mock
+        from backend.parser_worker import library_positions
+        with mock.patch.dict(os.environ, SCHOOL_NAV_DATABASE_URL='sqlite:////no-such-dir/none.db'):
+            self.assertIsNone(library_positions('OSTA', []))      # reported as library_unavailable, map still built
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('SCHOOL_NAV_DATABASE_URL', None)
+            self.assertEqual(library_positions('OSTA', []), {})
 
     def test_reopening_retires_the_entry(self):
         from backend.location_library import apply

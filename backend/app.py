@@ -214,7 +214,10 @@ def create_app(config=None):
                 path = Path(temp)/'input.pdf'
                 path.write_bytes(content)
                 path.chmod(0o600)
-                child = subprocess.run([sys.executable, '-m', 'backend.parser_worker', str(path)],
+                # The authority and company were checked in upload(); the preview may read that authority's
+                # confirmed-location library, as a saved draft does.
+                child = subprocess.run([sys.executable, '-m', 'backend.parser_worker', str(path),
+                                        '--authority', org[0]['code']],
                                        cwd=ROOT, capture_output=True, env=worker_env(),
                                        timeout=app.config['PARSE_TIMEOUT'])
                 if child.returncode != 0 or len(child.stdout) > 8*1024*1024:

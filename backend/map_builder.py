@@ -288,7 +288,7 @@ class RoadMap:
                 if 'right' in action and not 8<delta<165:return False
                 if 'left' in action and not -165<delta<-8:return False
             return True
-        seq=ordered_path(self.edges,self.roads,start,end,allowed,edge_filter=permitted if moves is not None or incoming is not None else None)
+        seq=ordered_path(self.edges,self.roads,start,end,allowed,edge_filter=permitted if moves is not None or incoming is not None else None,links=self.junction_links())
         line=[]
         for _,_,_,_,coords in seq:line.extend(coords if not line else coords[1:])
         return (line,sum(edge[2] for edge in seq),seq) if include_edges else (line,sum(edge[2] for edge in seq))
@@ -320,15 +320,24 @@ class RoadMap:
                 # Same candidate-screening tolerance as adjacent-leg matching;
                 # this is separate from the 30 m position-comparison tolerance.
                 rounding=sum(distance_rounding_m(move.get('dist','')) for move in public)
-                tolerance=max(20,expected*.02+rounding);candidates=[]
-                for entry in self.roads[allowed[-1]]&self.roads[campus]:
+                tolerance=max(20,expected*.02+rounding);candidates=[];attempts=[]
+                for entry in sorted(self.roads[allowed[-1]]&self.roads[campus]):
+                    attempt=dict(entry_coordinates=self.nodes[entry]);attempts.append(attempt)
                     try:line,length,edges=self.path(anchor['node'],entry,allowed,moves=public,include_edges=True)
-                    except ValueError:continue
-                    if not line or abs(length-expected)>tolerance:continue
-                    evidence,warnings=self.per_road_distances(groups,edges)
+                    except ValueError:attempt.update(reason='no_route');continue
+                    if not line:attempt.update(reason='no_route');continue
+                    attempt.update(expected_m=round(expected,2),matched_m=round(length,2),tolerance_m=round(tolerance,2))
+                    outside=abs(length-expected)>tolerance
+                    if abs(length-expected)>self.school_review_limit(expected,tolerance):attempt.update(reason='distance_far');continue
+                    evidence,warnings=self.per_road_distances(groups,self.fold_links(edges))
+                    if not any(name==campus for _,_,name,_ in self.edges.get(entry,[])):
+                        # No campus edge leaves this junction into the campus (one-way out): an exit only.
+                        attempt.update(reason='exit_only');continue
                     last=moves[-1]
                     try:ends=walk_distance(self.edges,self.nodes,entry,campus,last['dist_m'],last.get('dir'),source_ids=self.edge_sources)
-                    except ValueError:continue
+                    except ValueError:ends=[]
+                    if not ends:attempt.update(reason='campus_walk');continue
+                    found=False
                     for _,point,trace,_ in ends:
                         attached=self.attach(point,campus,max_offset=1)
                         if not attached:continue
@@ -337,18 +346,13 @@ class RoadMap:
                         except ValueError:continue
                         campus_length=sum(edge[2] for edge in full_edges if edge[3]==campus)
                         if abs(campus_length-last['dist_m'])>1:continue
+                        found=True
                         proof=dict(anchor_stop=previous['seq'],anchor_coordinates=anchor['coordinates'],backwards=False,
                                    coordinates=point,road=campus,evidence=evidence+[dict(road=last['road'],expected_m=last['dist_m'],matched_m=round(campus_length,2),direction=last.get('dir'),distance_raw=last.get('dist'),step_seq=last.get('step_seq'))])
-                        approach=dict(expected_m=round(expected,2),matched_m=round(length,2),deviation_m=round(length-expected,2),tolerance_m=round(tolerance,2),entry_coordinates=self.nodes[entry],per_road=evidence,distance_warnings=warnings)
+                        approach=dict(expected_m=round(expected,2),matched_m=round(length,2),deviation_m=round(length-expected,2),tolerance_m=round(tolerance,2),entry_coordinates=self.nodes[entry],per_road=evidence,distance_warnings=warnings,outside_tolerance=outside)
                         if all(meters(point,c[1])>5 for c in candidates):candidates.append((node,point,proof,approach))
-                if len(candidates)!=1:continue
-                node,point,proof,approach=candidates[0]
-                stop['map']=dict(status='distance_inferred_candidate',node=node,coordinates=point,
-                                 original_location=original,inference=proof,school_approach=approach,
-                                 review_required=True,not_independent_validation=True,
-                                 distance_review_required=bool(approach['distance_warnings']),
-                                 algorithm_version='school-whole-approach-candidate-1',
-                                 basis='Route-book road sequence, explicit turns and DIR; campus distance walked on non-parking service geometry. Per-road distance differences remain unresolved review evidence.')
+                    attempt.update(reason='distance' if outside else 'candidate') if found else attempt.update(reason='campus_route')
+                self.choose_school_candidate(stop,original,candidates,attempts,'approach')
 
     def infer_school_from_whole_departure(self,run,positions):
         """The same whole-leg evidence when the school is where the bus leaves from (PM runs).
@@ -389,14 +393,24 @@ class RoadMap:
                 for a,links in self.edges.items():
                     for b,length,name,line in links:
                         if name==campus:reverse[b].append((a,length,name,list(reversed(line))))
-                candidates=[]
-                for entry in self.roads[allowed[0]]&self.roads[campus]:
+                candidates=[];attempts=[]
+                for entry in sorted(self.roads[allowed[0]]&self.roads[campus]):
+                    attempt=dict(exit_coordinates=self.nodes[entry]);attempts.append(attempt)
                     try:line,length,edges=self.path(entry,anchor['node'],allowed,moves=public,include_edges=True)
-                    except ValueError:continue
-                    if not line or abs(length-expected)>tolerance:continue
-                    evidence,warnings=self.per_road_distances(groups,edges)
+                    except ValueError:attempt.update(reason='no_route');continue
+                    if not line:attempt.update(reason='no_route');continue
+                    attempt.update(expected_m=round(expected,2),matched_m=round(length,2),tolerance_m=round(tolerance,2))
+                    # Outside the tolerance the junction is kept, but only as a candidate a person must review.
+                    outside=abs(length-expected)>tolerance
+                    if abs(length-expected)>self.school_review_limit(expected,tolerance):attempt.update(reason='distance_far');continue
+                    evidence,warnings=self.per_road_distances(groups,self.fold_links(edges))
+                    if not reverse.get(entry):
+                        # No campus edge arrives at this junction from inside (one-way in): an entrance only, not a way out.
+                        attempt.update(reason='entrance_only');continue
                     try:ends=walk_distance(reverse,self.nodes,entry,campus,inside,back,source_ids=self.edge_sources)
-                    except ValueError:continue
+                    except ValueError:ends=[]
+                    if not ends:attempt.update(reason='campus_walk');continue
+                    found=False
                     for _,point,_,_ in ends:
                         attached=self.attach(point,campus,max_offset=1)
                         if not attached:continue
@@ -405,18 +419,48 @@ class RoadMap:
                         except ValueError:continue
                         campus_length=sum(edge[2] for edge in full_edges if edge[3]==campus)
                         if abs(campus_length-inside)>1:continue
+                        found=True
                         proof=dict(anchor_stop=following['seq'],anchor_coordinates=anchor['coordinates'],backwards=True,
                                    coordinates=point,road=campus,evidence=[dict(road=lead[0]['road'],expected_m=inside,matched_m=round(campus_length,2),direction=lead[0].get('dir'),distance_raw=lead[0].get('dist'),step_seq=lead[0].get('step_seq'))]+evidence)
-                        departure=dict(expected_m=round(expected,2),matched_m=round(length,2),deviation_m=round(length-expected,2),tolerance_m=round(tolerance,2),exit_coordinates=self.nodes[entry],per_road=evidence,distance_warnings=warnings)
+                        departure=dict(expected_m=round(expected,2),matched_m=round(length,2),deviation_m=round(length-expected,2),tolerance_m=round(tolerance,2),exit_coordinates=self.nodes[entry],per_road=evidence,distance_warnings=warnings,outside_tolerance=outside)
                         if all(meters(point,c[1])>5 for c in candidates):candidates.append((node,point,proof,departure))
-                if len(candidates)!=1:continue
-                node,point,proof,departure=candidates[0]
-                stop['map']=dict(status='distance_inferred_candidate',node=node,coordinates=point,
-                                 original_location=original,inference=proof,school_departure=departure,
-                                 review_required=True,not_independent_validation=True,
-                                 distance_review_required=bool(departure['distance_warnings']),
-                                 algorithm_version='school-whole-departure-candidate-1',
-                                 basis='Route-book road sequence, explicit turns and DIR from the school to the next stop; campus distance walked back from the exit junction. Per-road distance differences remain unresolved review evidence.')
+                    attempt.update(reason='distance' if outside else 'candidate') if found else attempt.update(reason='campus_route')
+                self.choose_school_candidate(stop,original,candidates,attempts,'departure')
+
+    @staticmethod
+    def school_review_limit(expected,tolerance):
+        """Largest whole-leg difference still offered as a school candidate for review (outside the tolerance).
+
+        A junction a little outside the tolerance (an extra link, a longer driveway on the map) is kept for a
+        person to judge; one that is far off (over twice the tolerance and over 10% of the leg) is not a
+        plausible reading of the route book and is only listed with its reason.
+        """
+        return max(2*tolerance,expected*.10)
+
+    def choose_school_candidate(self,stop,original,candidates,attempts,kind):
+        """One whole-leg school candidate becomes the stop for review; otherwise say why there is none.
+
+        Junctions within the distance tolerance come first. When none is, a single junction outside it is still
+        offered, marked for distance review, instead of being dropped. Every junction tried is listed with
+        the reason it was not used, so the review page can say why the school has no position.
+        """
+        within=[c for c in candidates if not c[3]['outside_tolerance']]
+        pool=within or candidates
+        if len(pool)!=1:
+            stop['map']=dict(original,school_inference=dict(kind=kind,attempts=attempts,candidates=[c[1] for c in pool],
+                                                          reason='several_candidates' if pool else 'no_candidate'))
+            return
+        node,point,proof,evidence=pool[0]
+        outside=evidence['outside_tolerance']
+        stop['map']=dict(status='distance_inferred_candidate',node=node,coordinates=point,
+                         original_location=original,inference=proof,**{'school_'+kind:evidence},
+                         school_inference=dict(kind=kind,attempts=attempts,reason='outside_tolerance' if outside else 'single_candidate'),
+                         review_required=True,not_independent_validation=True,
+                         distance_review_required=bool(evidence['distance_warnings']) or outside,
+                         algorithm_version=f'school-whole-{kind}-candidate-2',
+                         basis=('Route-book road sequence, explicit turns and DIR from the school to the next stop; campus distance walked back from the exit junction.'
+                                if kind=='departure' else 'Route-book road sequence, explicit turns and DIR; campus distance walked on non-parking service geometry.')
+                               +(' The whole-leg distance is outside the tolerance; offered only for review.' if outside else ' Per-road distance differences remain unresolved review evidence.'))
 
     BRIDGE_MAX_M=2000
 
@@ -502,7 +546,7 @@ class RoadMap:
                     if not groups or groups[-1]['road']!=road:groups.append(dict(road=road,moves=[]))
                     groups[-1]['moves'].append(m)
             if not groups:return []
-            rows,_=self.per_road_distances(groups,edges)
+            rows,_=self.per_road_distances(groups,self.fold_links(edges))
             return rows
         head_rows=evidence(head,0,i+1);tail_rows=evidence(tail,j,len(allowed))
         if head_rows is None or tail_rows is None:per_road=None
@@ -548,6 +592,47 @@ class RoadMap:
         # A short sideways bend at the junction is judged along the road; setting off the opposite way never is.
         return off(first)<135 and any(off(h)<=tolerance for h in along)
 
+    JUNCTION_LINK_MAX_M=30
+
+    def is_junction_link(self,name):
+        # Service ways (driveways, school loops, parking) are never part of a public junction.
+        return name.startswith('__OSM_WAY_') and name not in self.service_roads
+
+    def junction_links(self):
+        """Short unnamed connectors between two named roads: node -> [(far node, length, edges)].
+
+        OSM often draws a turn as a few metres of unnamed way (a slip or the link across a median) between
+        the two named roads. The route book names only the roads, so the link is treated as part of the
+        junction: at most JUNCTION_LINK_MAX_M, unnamed, not a service way, directed edges
+        only (one-way still applies), and only between nodes of named roads.
+        """
+        if getattr(self,'_junction_links',None) is not None:return self._junction_links
+        named=set()
+        for name,nodes in self.roads.items():
+            if not name.startswith('__OSM_WAY_'):named|=nodes
+        out=collections.defaultdict(list)
+        for start in list(self.edges):
+            if start not in named:continue
+            todo=[(start,0.0,[])]
+            while todo:
+                node,length,chain=todo.pop()
+                for nxt,dist,name,coords in self.edges[node]:
+                    if not self.is_junction_link(name) or length+dist>self.JUNCTION_LINK_MAX_M:continue
+                    if any(e[0]==nxt for e in chain) or nxt==start:continue
+                    step=chain+[(node,nxt,dist,name,coords)]
+                    if nxt in named:out[start].append((nxt,length+dist,step))
+                    else:todo.append((nxt,length+dist,step))
+        self._junction_links=dict(out)
+        return self._junction_links
+
+    def fold_links(self,edges):
+        """Path edges with each junction link counted as part of the road before it (for per-road distances)."""
+        out=[]
+        for a,b,dist,name,coords in edges:
+            if out and self.is_junction_link(name):name=out[-1][3]
+            out.append((a,b,dist,name,coords))
+        return out
+
     def stage_reach(self,start,end,allowed,directed):
         """Index of the last route-book road that can still be followed from start, or None if end is reached."""
         links=collections.defaultdict(list)
@@ -564,6 +649,8 @@ class RoadMap:
                 for nxt in links[(node,road)]:
                     if nxt not in seen:seen.add(nxt);todo.append(nxt)
             if index+1==len(allowed):return None if end in seen else index
+            junctions=self.junction_links()
+            seen|={far for node in list(seen) for far,_,_ in junctions.get(node,())}
             frontier=seen&self.roads[allowed[index+1]]
             if not frontier:return index
         return None
@@ -581,7 +668,7 @@ class RoadMap:
             if not entry or road!=self.road(entry[-1].get('road','')):entry.append(move)
         label=lambda i:entry[i].get('road') if i<len(entry) else allowed[i]
         try:
-            seq=ordered_path(self.edges,self.roads,start,end,allowed)
+            seq=ordered_path(self.edges,self.roads,start,end,allowed,links=self.junction_links())
         except ValueError as error:
             first=(moves[0].get('road') if moves else allowed[0]);last=(moves[-1].get('road') if moves else allowed[-1])
             out=dict(free_path=False,error=str(error),first_road=first,last_road=last,start_on_first_road=start in self.roads[allowed[0]],
@@ -601,7 +688,7 @@ class RoadMap:
         groups=[]
         for edge in seq:
             line=[p for p in edge[4] if p]
-            if len(line)<2 or meters(line[0],line[-1])<.01:continue
+            if len(line)<2 or meters(line[0],line[-1])<.01 or self.is_junction_link(edge[3]):continue
             if not groups or groups[-1]['road']!=edge[3]:groups.append(dict(road=edge[3],first=line,last=line,start=edge[0],second=edge[1]))
             else:groups[-1]['last']=line
         mismatches=[]
@@ -976,7 +1063,7 @@ class RoadMap:
                         road=self.road(move.get('road',''))
                         if not groups or groups[-1]['road']!=road:groups.append(dict(road=road,moves=[]))
                         groups[-1]['moves'].append(move)
-                    segment['per_road'],_=self.per_road_distances(groups,edges)
+                    segment['per_road'],_=self.per_road_distances(groups,self.fold_links(edges))
                     if segment['per_road'] is None:segment['per_road_unsplit']=True
             except ValueError as error:
                 segment['reason']=str(error)
@@ -1013,10 +1100,39 @@ def distance_rounding_m(raw):
     return .5*10**(-len(match[1].split('.')[1]) if '.' in match[1] else 0)*(1000 if match[2]=='km' else 1)
 
 
-def add_maps(parsed):
+def offer_library(roads,places):
+    """Upload preview: a position from the confirmed-location library is shown first, as a candidate.
+
+    The map's own locate() still runs, so school-access aliases and road bindings are the same; its result
+    is kept as original_location. One library position replaces it, attached to the stop's roads when it
+    lies on one (then legs are routed through it); otherwise it is still shown, with the reason. Whether it
+    fits this route book and whether the legs connect are separate checks: a failed one never hides it.
+    Several different library positions are listed for a person to choose; none is picked.
+    """
+    original=roads.locate
+    def locate(stop,access_roads=(),approach_roads=()):
+        found=original(stop,access_roads,approach_roads)
+        hits=places.get(stop['seq'])
+        if not hits:return found
+        if len(hits)>1:return dict(found,library_candidates=hits)
+        hit=hits[0];position=hit['coordinates']
+        base=dict(status='library_candidate',reference_status='library',library=hit,original_location=found,
+                  review_required=True,basis='Position confirmed by a person on an earlier Run of this transport authority; check that it fits this route book')
+        options=[found.get('access_road'),*(roads.road(r) for r in access_roads),*approach_roads]
+        for road in dict.fromkeys(r for r in options if r):
+            attached=roads.attach(position,road,max_offset=50)
+            if attached:return dict(base,node=attached[0],coordinates=attached[1],road=road,offset_m=round(attached[2],1))
+        return dict(base,coordinates=position,reason='point_not_on_route_book_road')
+    roads.locate=locate
+
+
+def add_maps(parsed,library=None):
     folder=os.environ.get('MAP_DATA_DIR')
     if not folder:return
-    roads=RoadMap(folder)
+    roads=RoadMap(folder);locate=roads.locate
     for run in parsed['runs']:
         if run.get('error'):continue
+        roads.locate=locate
+        places=(library or {}).get(run.get('run'))
+        if places:offer_library(roads,places)
         roads.build(run)

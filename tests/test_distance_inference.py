@@ -190,6 +190,42 @@ class InferenceTests(unittest.TestCase):
         moves[0]['dist_m']=1
         self.assertIsNone(road.school_approach_prefix(1,moves))
 
+    def junction_link_map(self):
+        # A divided road: TERRY FOX northbound 1-2-5, southbound 5-3. OLD SECOND leaves from 3 to the north-west.
+        # The left turn from the northbound side is a ~9 m unnamed link 2-3 across the median.
+        return self.make_map([self.node(1,-76.0,45.0),self.node(2,-75.999,45.0007),self.node(5,-75.998,45.0014),
+                              self.node(3,-75.99908,45.00076),self.node(4,-76.0,45.0015),
+                              self.way(10,[1,2,5],'Terry Fox Drive',oneway='yes'),self.way(11,[5,3],'Terry Fox Drive',oneway='yes'),
+                              self.way(12,[3,4],'Old Second Line Road'),self.way(13,[2,3],highway='tertiary')])
+
+    def test_short_unnamed_link_is_part_of_the_junction(self):
+        road=self.junction_link_map()
+        allowed=[road.road('TERRY FOX DR'),road.road('OLD SECOND LINE RD')]
+        moves=[dict(road='TERRY FOX DR',dir='NE',action='Continue',step_seq=1),dict(road='OLD SECOND LINE RD',dir='NW',action='Left',step_seq=2)]
+        line,length,edges=road.path(1,4,allowed,moves=moves,include_edges=True)
+        self.assertEqual([e[1] for e in edges],[2,3,4])                     # across the link, no loop round the median
+        direct=meters(road.nodes[1],road.nodes[2])+meters(road.nodes[2],road.nodes[3])+meters(road.nodes[3],road.nodes[4])
+        self.assertAlmostEqual(length,direct,places=3)
+        self.assertEqual(road.leg_mismatches(edges,moves),[])               # the left turn is a left turn
+        folded=[e[3] for e in road.fold_links(edges)]
+        self.assertEqual(folded,[allowed[0],allowed[0],allowed[1]])          # link length counts with TERRY FOX
+        # Without the link the only way onto OLD SECOND is back down the other carriageway: a right turn.
+        road._junction_links={}
+        with self.assertRaises(ValueError):road.path(1,4,allowed,moves=moves)
+        diagnosis=road.explain_leg(1,4,allowed,moves)
+        self.assertEqual([(m['problem'],m['road']) for m in diagnosis['mismatches']],[('turn','OLD SECOND LINE RD')])
+        self.assertGreater(diagnosis['mismatches'][0]['turn_deg'],0)
+
+    def test_links_never_include_service_ways_or_long_ways(self):
+        road=self.make_map([self.node(1,-76.0,45.0),self.node(2,-75.999,45.0),self.node(3,-75.999,45.0002),self.node(4,-75.999,45.001),
+                            self.node(6,-75.9985,45.0),
+                            self.way(10,[1,2],'First Road'),self.way(11,[3,4],'Second Road'),
+                            self.way(12,[2,3],highway='service'),self.way(13,[2,6],highway='tertiary')])
+        self.assertEqual(road.junction_links(),{})                            # a driveway, and a link to no named road
+        road2=self.make_map([self.node(1,-76.0,45.0),self.node(2,-75.999,45.0),self.node(3,-75.999,45.0004),self.node(4,-75.999,45.001),
+                             self.way(10,[1,2],'First Road'),self.way(11,[3,4],'Second Road'),self.way(12,[2,3],highway='tertiary')])
+        self.assertEqual(road2.junction_links(),{})                           # 44 m is a road, not a junction link
+
     def whole_school_approach_case(self,extra=35,wrong_turn=False):
         school=self.node(9,-75.9996,44.9989);school['tags']={'amenity':'school','name':'Example School'}
         road=self.make_map([self.node(1,-76,45),self.node(2,-75.999,45),self.node(3,-75.999,44.999),
@@ -217,7 +253,22 @@ class InferenceTests(unittest.TestCase):
     def test_whole_school_approach_rejects_wrong_turn_even_if_total_matches(self):
         _,run=self.whole_school_approach_case(wrong_turn=True)
         self.assertNotIn('coordinates',run['stops'][-1]['map'])
+        self.assertEqual([a['reason'] for a in run['stops'][-1]['map']['school_inference']['attempts']],['campus_route'])
 
     def test_whole_school_approach_rejects_inconsistent_total(self):
         _,run=self.whole_school_approach_case(extra=150)
-        self.assertNotIn('coordinates',run['stops'][-1]['map'])
+        stop=run['stops'][-1]['map']
+        self.assertNotIn('coordinates',stop)
+        # The junction is not dropped silently: the review page can say why there is no school position.
+        self.assertEqual(stop['school_inference']['reason'],'no_candidate')
+        self.assertEqual([a['reason'] for a in stop['school_inference']['attempts']],['distance_far'])
+        self.assertAlmostEqual(stop['school_inference']['attempts'][0]['matched_m']-stop['school_inference']['attempts'][0]['expected_m'],-115,places=1)
+
+    def test_whole_school_approach_keeps_candidate_a_little_outside_tolerance_for_review(self):
+        _,run=self.whole_school_approach_case(extra=65)
+        stop=run['stops'][-1]['map']
+        self.assertEqual(stop['status'],'distance_inferred_candidate')
+        self.assertTrue(stop['school_approach']['outside_tolerance'])
+        self.assertTrue(stop['distance_review_required']);self.assertTrue(stop['review_required'])
+        self.assertEqual(stop['school_inference']['reason'],'outside_tolerance')
+        self.assertAlmostEqual(stop['school_approach']['deviation_m'],-30,places=1)

@@ -17,8 +17,8 @@ import re
 from sqlalchemy import select
 
 from .db import new_id, utcnow
-from .db.schema import (authority_operators, location_library, point_candidates, point_decisions, trip_versions,
-                        trips, version_moves, version_points, version_steps, version_stops)
+from .db.schema import (authority_operators, location_library, point_candidates, point_decisions, transport_authorities,
+                        trip_versions, trips, version_moves, version_points, version_steps, version_stops)
 
 RULE = 'library-key-1'
 ORIGIN = 'location_library'
@@ -182,3 +182,32 @@ def apply(conn, version_id, now=None):
                 conn.execute(version_points.update().where(version_points.c.id == row.id)
                              .values(location_state='HAS_CANDIDATES'))
     return touched
+
+
+def preview_positions(conn, authority_code, runs):
+    """Library positions for an upload preview, before anything is saved: {run: {stop seq: [places]}}.
+
+    Called only after the upload's transport authority and company were checked. The library is per
+    authority, as for a saved draft (apply). Positions at the same spot (within 1 m) are offered once.
+    A hit is a candidate only: whether it fits this route book is checked separately.
+    """
+    from prototype.road_geometry import meters
+    authority = conn.execute(select(transport_authorities.c.id)
+                             .where(transport_authorities.c.code == authority_code)).scalar()
+    if authority is None:
+        return {}
+    out = {}
+    for run in runs:
+        for stop in run.get('stops') or []:
+            key = match_key(stop.get('raw') or stop.get('name'), stop.get('intersection_qualifier'))
+            if key is None:
+                continue
+            places = []
+            for entry in lookup(conn, authority, key):
+                if any(meters([entry.lon, entry.lat], p['coordinates']) < 1 for p in places):
+                    continue
+                places.append(dict(coordinates=[entry.lon, entry.lat], entry_id=entry.id, match_key=key,
+                                   approach_dir=entry.approach_dir, confirmed_at=str(entry.confirmed_at)))
+            if places:
+                out.setdefault(run.get('run'), {})[stop['seq']] = places
+    return out

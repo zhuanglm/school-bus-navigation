@@ -23,8 +23,22 @@ window.routeMap=function(run,lang){
  const section=node('section',undefined,'route-map');section.append(node('h3',labels.title));
  const mapping=run.map||{located_stops:0,total_stops:run.stops.length,segments:[],context:[]};
  section.append(node('p',`${labels.summary}: ${mapping.located_stops}/${mapping.total_stops}. ${labels.candidate} ${labels.gap}`,'map-note'));
+ const pos=p=>p?`${p[1].toFixed(6)}, ${p[0].toFixed(6)}`:'—';
+ const inferLabels={zh:{none:'学校位置没有推算出来，各路口的原因：',several:n=>`学校有 ${n} 个可能的位置，请人工选定。各路口：`,outside:'整段距离超出容差，学校位置只作为待核对候选：',junction:(i,p)=>`路口 ${i}（${pos(p)}）`,dist:a=>`地图 ${a.matched_m} 米，路书 ${a.expected_m} 米，相差 ${Math.round(a.matched_m-a.expected_m)} 米（容差 ±${a.tolerance_m} 米）`,
+   r:{candidate:a=>'符合',distance:a=>'距离超出容差，保留为待核对候选',distance_far:a=>'距离相差太大，不采用',no_route:a=>'按路书的道路、方向和转弯从这里走不到下一站',entrance_only:a=>'校内道路在这里是单向入口，校车不能从这里出校',exit_only:a=>'校内道路在这里是单向出口，校车不能从这里进校',campus_walk:a=>'沿校内道路走不出路书写的距离',campus_route:a=>'推算的校内位置按路书方向和转弯连不到这个路口'}},
+  en:{none:'No school position could be inferred. Each junction tried:',several:n=>`${n} possible school positions; choose one. Each junction:`,outside:'The whole-leg distance is outside the tolerance; the school position is a review candidate only:',junction:(i,p)=>`Junction ${i} (${pos(p)})`,dist:a=>`map ${a.matched_m} m, route book ${a.expected_m} m, difference ${Math.round(a.matched_m-a.expected_m)} m (tolerance ±${a.tolerance_m} m)`,
+   r:{candidate:a=>'fits',distance:a=>'distance outside the tolerance; kept as a review candidate',distance_far:a=>'distance too far off; not used',no_route:a=>'the route-book roads, directions and turns cannot be followed from here to the next stop',entrance_only:a=>'the school road is one-way in here; the bus cannot leave this way',exit_only:a=>'the school road is one-way out here; the bus cannot enter this way',campus_walk:a=>'the school road is shorter than the route-book distance',campus_route:a=>'the inferred school position does not connect to this junction with the route-book directions and turns'}},
+  fr:{none:'Position de l’école non déduite. Carrefours essayés :',several:n=>`${n} positions possibles pour l’école ; en choisir une. Carrefours :`,outside:'Distance totale hors tolérance ; la position de l’école est seulement un candidat à vérifier :',junction:(i,p)=>`Carrefour ${i} (${pos(p)})`,dist:a=>`carte ${a.matched_m} m, document ${a.expected_m} m, écart ${Math.round(a.matched_m-a.expected_m)} m (tolérance ±${a.tolerance_m} m)`,
+   r:{candidate:a=>'conforme',distance:a=>'distance hors tolérance ; gardé comme candidat à vérifier',distance_far:a=>'écart trop grand ; non retenu',no_route:a=>'les rues, directions et virages du document ne mènent pas d’ici à l’arrêt suivant',entrance_only:a=>'l’accès de l’école est à sens unique entrant ici ; l’autobus ne peut pas sortir par là',exit_only:a=>'l’accès de l’école est à sens unique sortant ici ; l’autobus ne peut pas entrer par là',campus_walk:a=>'l’accès de l’école est plus court que la distance du document',campus_route:a=>'la position déduite ne rejoint pas ce carrefour avec les directions et virages du document'}}}[lang];
+ const inferenceLines=info=>{if(!info||info.reason==='single_candidate'||!inferLabels)return [];const L=inferLabels;
+   const head=info.reason==='no_candidate'?L.none:info.reason==='several_candidates'?L.several((info.candidates||[]).length):info.reason==='outside_tolerance'?L.outside:null;if(!head)return [];
+   return [head,...(info.attempts||[]).map((a,i)=>`${L.junction(i+1,a.exit_coordinates||a.entry_coordinates)}：${(L.r[a.reason]||(()=>a.reason))(a)}${a.matched_m!=null&&a.reason!=='no_route'?` · ${L.dist(a)}`:''}`)];};
+ for(const stop of run.stops.filter(s=>inferenceLines(s.map?.school_inference).length)){
+   const [head,...rows]=inferenceLines(stop.map.school_inference),notice=node('details',undefined,'inference-note');notice.append(node('summary',`${stop.seq}. ${head}`));
+   for(const row of rows)notice.append(node('p',row));section.append(notice);
+ }
  for(const stop of run.stops.filter(s=>s.map?.distance_review_required)){
-   const evidence=stop.map.school_approach,notice=node('details',undefined,'inference-note');notice.append(node('summary',`${stop.seq}. ${approachLabels.title}`));
+   const evidence=stop.map.school_approach||stop.map.school_departure;if(!evidence)continue;const notice=node('details',undefined,'inference-note');notice.append(node('summary',`${stop.seq}. ${approachLabels.title}`));
    for(const row of evidence.distance_warnings)notice.append(node('p',`${row.road}: ${approachLabels.book} ${row.expected_m} m · ${approachLabels.map} ${row.matched_m} m · ${approachLabels.delta} ${row.deviation_m} m`));
    notice.append(node('p',`${approachLabels.total}: ${approachLabels.book} ${evidence.expected_m} m · ${approachLabels.map} ${evidence.matched_m} m · ${approachLabels.delta} ${evidence.deviation_m} m`));section.append(notice);
  }
@@ -57,8 +71,12 @@ window.routeMap=function(run,lang){
      const proof=stop.map.inference;
      if(proof){popup.append(node('p',`${proof.backwards?'←':'→'} ${proof.anchor_type==='turn_intersection'?proof.anchor_roads.join(' × '):'#'+proof.anchor_stop}`));for(const step of proof.evidence)popup.append(node('p',`${step.road} · ${step.distance_raw||step.expected_m+' m'} · ${step.direction||'—'}`,'inference-evidence'));}
    }
-   if(stop.map?.school_approach){
-     const evidence=stop.map.school_approach;popup.append(node('p',approachLabels.title,'inference-note'));
+   const libraryLabels={zh:{one:'位置库中人工确认过的位置（候选）。是否符合本次路书、相邻路段是否连通，另行检查。',off:'这个位置不在本次路书写的道路上，请核对。',many:n=>`位置库中有 ${n} 个不同的已确认位置，请人工选定。`,when:t=>`确认于 ${t}`},en:{one:'Position confirmed earlier, from the location library (candidate). Whether it fits this route book and whether the legs connect are checked separately.',off:'This position is not on a road this route book names; please check.',many:n=>`The location library has ${n} different confirmed positions; choose one.`,when:t=>`confirmed ${t}`},fr:{one:'Position confirmée auparavant, tirée de la bibliothèque (candidat). La concordance avec ce document et la continuité des tronçons sont vérifiées à part.',off:'Cette position n’est pas sur une rue du document ; à vérifier.',many:n=>`La bibliothèque a ${n} positions confirmées différentes ; en choisir une.`,when:t=>`confirmé ${t}`}}[lang];
+   if(stop.map?.status==='library_candidate'&&libraryLabels){popup.append(node('p',libraryLabels.one,'inference-note'));if(stop.map.library?.confirmed_at)popup.append(node('p',libraryLabels.when(String(stop.map.library.confirmed_at).slice(0,10)),'inference-evidence'));if(stop.map.reason==='point_not_on_route_book_road')popup.append(node('p',libraryLabels.off,'error'));}
+   if(stop.map?.library_candidates?.length&&libraryLabels){popup.append(node('p',libraryLabels.many(stop.map.library_candidates.length),'inference-note'));for(const c of stop.map.library_candidates)popup.append(node('p',coordinate(c.coordinates),'inference-evidence'));}
+   for(const [i,row] of inferenceLines(stop.map?.school_inference).entries())popup.append(node('p',row,i?'inference-evidence':'inference-note'));
+   if(stop.map?.school_approach||stop.map?.school_departure){
+     const evidence=stop.map.school_approach||stop.map.school_departure;popup.append(node('p',approachLabels.title,'inference-note'));
      for(const row of evidence.per_road)popup.append(node('p',`${row.road}: ${approachLabels.book} ${row.expected_m} m · ${approachLabels.map} ${row.matched_m} m · ${approachLabels.delta} ${row.deviation_m} m`));
    }
    if(stop.student_summary)popup.append(window.routeStudentSummary(stop.student_summary,lang));

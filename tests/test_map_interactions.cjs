@@ -118,3 +118,24 @@ const schoolMarker=descendants(schoolEvidenceView).find(e=>e.attrs.class?.starts
 schoolMarker.onclick();
 assert(descendants(schoolEvidenceView).some(e=>String(e.textContent||'').includes('路书 90 m · 地图路网 124 m')));
 console.log('PASS: school candidate preserves marker and exposes per-road distance mismatches rather than hiding them behind a matching total');
+// PM run: the school is located from the next stop. Failed junctions are explained, never silently dropped.
+const has=(root,text)=>descendants(root).some(e=>String(e.textContent||'').includes(text));
+const noSchool={stops:[{seq:1,name:'Example School ACC',students:[],map:{status:'school_access_pending',reason:'school_stop_distance_needed',school_inference:{kind:'departure',reason:'no_candidate',candidates:[],attempts:[
+ {exit_coordinates:[-76,45],expected_m:2225,matched_m:2228,tolerance_m:49.5,reason:'entrance_only'},
+ {exit_coordinates:[-76.001,45],expected_m:2225,matched_m:2304,tolerance_m:49.5,reason:'distance_far'}]}}}],map:{located_stops:0,total_stops:1,context:[],segments:[]}};
+const noSchoolView=context.window.routeMap(noSchool,'zh');
+assert(has(noSchoolView,'学校位置没有推算出来'));
+assert(has(noSchoolView,'校内道路在这里是单向入口，校车不能从这里出校'));
+assert(has(noSchoolView,'地图 2304 米，路书 2225 米，相差 79 米（容差 ±49.5 米）'));
+const departure={stops:[{seq:1,name:'Example School ACC',students:[],map:{coordinates:[-76,45],status:'distance_inferred_candidate',distance_review_required:true,school_inference:{kind:'departure',reason:'outside_tolerance',attempts:[{exit_coordinates:[-76,45],expected_m:2225,matched_m:2304,tolerance_m:49.5,reason:'distance'}]},
+ school_departure:{expected_m:2225,matched_m:2304,deviation_m:79,outside_tolerance:true,per_road:[],distance_warnings:[]}}}],map:{located_stops:1,total_stops:1,context:[],segments:[]}};
+const departureView=context.window.routeMap(departure,'en');
+assert(has(departureView,'outside the tolerance; the school position is a review candidate only'));
+assert(descendants(departureView).some(e=>e.attrs.class?.startsWith('stop-marker')));
+console.log('PASS: school back-inference keeps a candidate outside the tolerance and lists why each junction was not used');
+const library={stops:[{seq:1,name:'Example School ACC',students:[],map:{coordinates:[-76,45],status:'library_candidate',reason:'point_not_on_route_book_road',library:{confirmed_at:'2026-12-01 10:00:00'}}}],map:{located_stops:1,total_stops:1,context:[],segments:[]}};
+const libraryView=context.window.routeMap(library,'zh'),libraryMarker=descendants(libraryView).find(e=>e.attrs.class?.startsWith('stop-marker'));
+assert(libraryMarker);libraryMarker.onclick();
+assert(has(libraryView,'位置库中人工确认过的位置（候选）'));
+assert(has(libraryView,'这个位置不在本次路书写的道路上'));
+console.log('PASS: a library position in the upload preview stays visible as a candidate even when it does not fit the route book');
