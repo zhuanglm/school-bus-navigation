@@ -753,11 +753,12 @@ Apple 的 `form_post` 是跨站 POST，`SameSite=Lax` 的会话 Cookie 不会随
 - 其他情况只能在已登录状态下到“账号设置 → 添加登录方式”主动关联。账号至少保留一个身份，最后一个身份不能解除。
 - 同一身份不能挂到两个账号上（`provider + issuer + subject` 唯一）。
 
-#### 8.4.5 从现有单一账号迁移
+#### 8.4.5 现有临时账号
 
-- 现有数据都属于 `users.login = 'raymond'`（草稿、批准记录、行程授权、点位决定、位置库的 `confirmed_by`、格式配置的创建／启用人、审计）。不改这些记录，只给这一行挂上新身份：部署后运行 `python -m backend.manage claim-account raymond`，输出 15 分钟内有效的一次性链接；产品负责人打开链接并用任一提供方登录，该身份挂到原账号上。以后可再按 8.4.4 添加其他提供方。
-- 格式管理员从环境变量改为数据库角色：迁移时给 `raymond` 写入 `user_roles(FORMAT_ADMIN)` 和 `platform_admins`。环境变量保留一个版本作兜底，之后删除。
-- 认领完成并确认能登录后，关闭密码登录和 API Basic 认证（配置 `PASSWORD_LOGIN=off`）；在此之前两种方式并存，避免被锁在外面。
+- 现有的临时账号（`users.login = 'raymond'`）和它名下的全部数据原样保留，作为管理员账号继续存在：上线时给它写入 `user_roles(FORMAT_ADMIN)` 和 `platform_admins`。不为它设计身份迁移或认领流程。
+- 产品负责人以后用 Google／Microsoft／Apple 注册自己的正式账号；需要时由管理员手工把临时账号的数据转到正式账号名下（或给正式账号授予相应行程权限和角色），作为一次性运维操作，不做成产品功能。
+- 格式管理员从环境变量改为数据库角色；环境变量保留一个版本作兜底，之后删除。
+- 临时账号的密码登录可以继续保留给管理员用，由配置 `PASSWORD_LOGIN` 控制；API Basic 认证随之保留或关闭。普通用户只能用三家提供方登录。
 - 迁移 0006：新增 `user_identities`、`oidc_login_states`、`user_sessions`、`signup_invites`；`users` 增加 `email_verified_at`、`deleted_at`。只加表和列，不重建现有表。
 
 #### 8.4.6 会话、CSRF 与退出
@@ -781,7 +782,7 @@ Apple 的 `form_post` 是跨站 POST，`SameSite=Lax` 的会话 Cookie 不会随
 
 #### 8.4.9 审计
 
-写入现有 `audit_log`，只记操作人、动作、提供方、时间、结果，不记 Token、邮箱全文以外的个人信息：`USER_SIGNED_UP`、`LOGIN`、`LOGIN_REJECTED`（原因代码，如 `signup_closed`、`state_mismatch`、`token_invalid`）、`IDENTITY_LINKED`／`UNLINKED`、`LOGOUT`、`SESSIONS_REVOKED`、`ROLE_CHANGED`、`ACCOUNT_DISABLED`、`ACCOUNT_DELETED`、`SIGNUP_MODE_CHANGED`、`ACCOUNT_CLAIMED`。
+写入现有 `audit_log`，只记操作人、动作、提供方、时间、结果，不记 Token、邮箱全文以外的个人信息：`USER_SIGNED_UP`、`LOGIN`、`LOGIN_REJECTED`（原因代码，如 `signup_closed`、`state_mismatch`、`token_invalid`）、`IDENTITY_LINKED`／`UNLINKED`、`LOGOUT`、`SESSIONS_REVOKED`、`ROLE_CHANGED`、`ACCOUNT_DISABLED`、`ACCOUNT_DELETED`、`SIGNUP_MODE_CHANGED`。
 
 #### 8.4.10 删除账号
 
@@ -792,7 +793,7 @@ Apple 的 `form_post` 是跨站 POST，`SameSite=Lax` 的会话 Cookie 不会随
 #### 8.4.11 测试
 
 - 用本地模拟 OIDC 提供方（测试内生成 RSA／EC 密钥，提供发现文档和 JWKS，签发 ID Token），不访问外网。
-- 覆盖：三家各自的成功登录；签名错误、`iss`／`aud`／`nonce`／过期不符被拒；`state` 重放或过期被拒；Apple `form_post` 第一次带姓名、之后不带；Microsoft 不按邮箱自动关联；四种注册模式；邀请链接一次性；认领现有账号；停用和删除后会话立即失效；`Origin`／CSRF；新用户看不到别人的 Run、草稿和格式管理；格式管理员角色从数据库读取。
+- 覆盖：三家各自的成功登录；签名错误、`iss`／`aud`／`nonce`／过期不符被拒；`state` 重放或过期被拒；Apple `form_post` 第一次带姓名、之后不带；Microsoft 不按邮箱自动关联；四种注册模式；邀请链接一次性；临时管理员账号的密码登录开关；停用和删除后会话立即失效；`Origin`／CSRF；新用户看不到别人的 Run、草稿和格式管理；格式管理员角色从数据库读取。
 - 浏览器测试改用模拟提供方登录，替换现有的密码登录步骤。
 
 #### 8.4.12 待产品负责人决定
