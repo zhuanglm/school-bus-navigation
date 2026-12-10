@@ -13,8 +13,9 @@ import tempfile
 import threading
 import time
 
-from flask import Flask, jsonify, request, send_file, session, redirect, render_template_string
+from flask import Flask, g, jsonify, request, send_file, session, redirect, render_template_string
 from datetime import timedelta
+from . import auth
 from .approval import activate, approval_status, approve, create_revision
 from .demo_pdf import demo_pdf
 from . import format_lab
@@ -95,7 +96,15 @@ def create_app(config=None):
                       DATABASE_URL=os.environ.get('SCHOOL_NAV_DATABASE_URL'),
                       # Logins allowed to import and enable parser format configs; default: the upload account.
                       FORMAT_ADMINS=[x.strip() for x in os.environ.get('SCHOOL_NAV_FORMAT_ADMINS', '').split(',') if x.strip()],
-                      STATE_DIR=os.environ.get('SCHOOL_NAV_STATE_DIR', '/var/lib/school-nav'))
+                      STATE_DIR=os.environ.get('SCHOOL_NAV_STATE_DIR', '/var/lib/school-nav'),
+                      # Google sign-in (ARCHITECTURE 8.4). Without both values the Google button is not offered.
+                      GOOGLE_CLIENT_ID=os.environ.get('GOOGLE_CLIENT_ID', ''),
+                      GOOGLE_CLIENT_SECRET=os.environ.get('GOOGLE_CLIENT_SECRET', ''),
+                      # Fixed external base, e.g. https://host:5050/school-nav; the callback is built from it only.
+                      PUBLIC_BASE_URL=os.environ.get('PUBLIC_BASE_URL', '').rstrip('/'),
+                      # The temporary admin account's password login (and API Basic auth).
+                      PASSWORD_LOGIN=os.environ.get('PASSWORD_LOGIN', '1') != '0',
+                      SESSION_DAYS=7, OIDC_HTTP=None)
     if config:
         app.config.update(config)
     if app.config['DATABASE_URL']:
@@ -109,36 +118,87 @@ def create_app(config=None):
     if app.config['REAL_UPLOADS'] and len(app.config['UPLOAD_PASSWORD']) < 20:
         raise RuntimeError('Real uploads require a strong access password')
 
+    def google():
+        """The Google provider when it is configured and accounts can be stored, else None."""
+        c = app.config
+        if not (c['GOOGLE_CLIENT_ID'] and c['GOOGLE_CLIENT_SECRET'] and c['PUBLIC_BASE_URL'] and 'db' in app.extensions):
+            return None
+        if 'google' not in app.extensions:
+            app.extensions['google'] = auth.GoogleProvider(
+                c['GOOGLE_CLIENT_ID'], c['GOOGLE_CLIENT_SECRET'], c['PUBLIC_BASE_URL'] + '/upload/auth/google/callback',
+                http=c['OIDC_HTTP'])
+        return app.extensions['google']
+
+    def set_cookie(response, name, value, seconds):
+        response.set_cookie(name, value, max_age=seconds, secure=True, httponly=True, samesite='Lax',
+                            path=auth.COOKIE_PATH)
+
+    OPEN_ENDPOINTS = {'login', 'login_submit', 'asset', 'google_start', 'google_callback', 'register_page',
+                      'register_submit'}
+
     @app.before_request
     def protect_real_uploads():
+        g.login = None
+        if 'db' in app.extensions:
+            g.login = auth.session_login(app.extensions['db'], request.cookies.get(auth.SESSION_COOKIE))
         if not app.config['REAL_UPLOADS']:
             return None
         # Nginx overwrites this header; Gunicorn binds only to loopback.
         if request.headers.get('X-Forwarded-Proto') != 'https' and not request.is_secure:
             return jsonify(error='https_required'), 403
-        if request.endpoint in {'login', 'login_submit', 'asset'}:
+        if request.endpoint in OPEN_ENDPOINTS:
             return None
-        if session.get('authenticated'):
-            if request.method not in {'GET','HEAD','OPTIONS'}:
+        if g.login is None and 'db' not in app.extensions and session.get('authenticated'):
+            g.login = app.config['UPLOAD_USER']   # no database: the single configured account only
+        if g.login:
+            if request.method not in {'GET', 'HEAD', 'OPTIONS'}:
                 expected = 'https://' + request.host
                 if request.headers.get('Origin') != expected:
                     return jsonify(error='invalid_origin'), 403
             return None
-        # Retain Basic authentication for existing API clients only.
-        auth = request.authorization
-        if (request.path.startswith('/api/') and auth and auth.type.lower() == 'basic'
-                and hmac.compare_digest((auth.username or '').encode(), app.config['UPLOAD_USER'].encode())
-                and hmac.compare_digest((auth.password or '').encode(), app.config['UPLOAD_PASSWORD'].encode())):
+        # Basic authentication for existing API clients: the temporary admin account only.
+        basic = request.authorization
+        if (app.config['PASSWORD_LOGIN'] and request.path.startswith('/api/') and basic
+                and basic.type.lower() == 'basic'
+                and hmac.compare_digest((basic.username or '').encode(), app.config['UPLOAD_USER'].encode())
+                and hmac.compare_digest((basic.password or '').encode(), app.config['UPLOAD_PASSWORD'].encode())):
+            g.login = app.config['UPLOAD_USER']
             return None
         if request.endpoint in {'index', 'asset', 'library_page', 'version_page', 'formats_page'}:
             return redirect('/school-nav/upload/login')
         return jsonify(error='authentication_required'), 401
 
-    def login_page(error=''):
+    LOGIN_ERRORS = {'state_mismatch': '登录页面已过期或不是从本浏览器发起的，请重新登录。',
+                    'state_used': '这个登录链接已经用过了，请重新登录。',
+                    'state_expired': '登录超时，请重新登录。',
+                    'token_invalid': 'Google 返回的登录信息无法验证，请重新登录。',
+                    'nonce_mismatch': 'Google 返回的登录信息无法验证，请重新登录。',
+                    'token_exchange_failed': '暂时无法完成 Google 登录，请稍后再试。',
+                    'account_disabled': '这个账号已停用。',
+                    'access_denied': '已取消 Google 登录。',
+                    'company_required': '请选择运输局和公司。',
+                    'google_unavailable': 'Google 登录暂不可用。'}
+
+    def login_page(error='', status=200):
         if 'csrf' not in session:
             session['csrf'] = secrets.token_urlsafe(32)
-        return render_template_string((ROOT/'backend/web/login.html').read_text(),
-                                      csrf=session['csrf'], username=app.config['UPLOAD_USER'], error=error)
+        html = render_template_string((ROOT/'backend/web/login.html').read_text(), csrf=session['csrf'],
+                                      username=app.config['UPLOAD_USER'], error=error,
+                                      google=google() is not None, password_login=app.config['PASSWORD_LOGIN'])
+        return html, status
+
+    def signed_in(login, method):
+        """Start a session for login and send the browser to the app."""
+        if 'db' not in app.extensions:
+            session.clear()
+            session['authenticated'] = True
+            return redirect('/school-nav/upload/', code=303)
+        token, _ = auth.start_session(app.extensions['db'], login, method, app.config['SESSION_DAYS'])
+        session.clear()
+        response = redirect('/school-nav/upload/', code=303)
+        set_cookie(response, auth.SESSION_COOKIE, token, app.config['SESSION_DAYS'] * 86400)
+        response.delete_cookie(auth.BROWSER_COOKIE, path=auth.COOKIE_PATH)
+        return response
 
     @app.get('/login')
     def login():
@@ -146,20 +206,95 @@ def create_app(config=None):
 
     @app.post('/login')
     def login_submit():
-        if not session.get('csrf') or not hmac.compare_digest(request.form.get('csrf',''), session['csrf']):
-            return login_page('页面已过期，请刷新后重试。'), 400
-        if (not hmac.compare_digest(request.form.get('username','').encode(), app.config['UPLOAD_USER'].encode())
-                or not hmac.compare_digest(request.form.get('password','').encode(), app.config['UPLOAD_PASSWORD'].encode())):
-            return login_page('用户名或密码不正确。'), 401
-        session.clear()
-        session['authenticated'] = True
-        session.permanent = request.form.get('remember') == 'yes'
-        return redirect('/school-nav/upload/', code=303)
+        if not app.config['PASSWORD_LOGIN']:
+            return login_page('密码登录已关闭。', 403)
+        if not session.get('csrf') or not hmac.compare_digest(request.form.get('csrf', ''), session['csrf']):
+            return login_page('页面已过期，请刷新后重试。', 400)
+        if (not hmac.compare_digest(request.form.get('username', '').encode(), app.config['UPLOAD_USER'].encode())
+                or not hmac.compare_digest(request.form.get('password', '').encode(), app.config['UPLOAD_PASSWORD'].encode())):
+            return login_page('用户名或密码不正确。', 401)
+        try:
+            return signed_in(app.config['UPLOAD_USER'], 'password')
+        except auth.SignInError as e:
+            return login_page(LOGIN_ERRORS.get(e.code, '登录失败。'), 403)
+
+    @app.get('/auth/google/start')
+    def google_start():
+        provider = google()
+        if provider is None:
+            return login_page(LOGIN_ERRORS['google_unavailable'], 503)
+        state, browser, nonce, verifier = auth.start_attempt(app.extensions['db'])
+        response = redirect(provider.authorize_url(state, nonce, verifier), code=303)
+        set_cookie(response, auth.BROWSER_COOKIE, browser, auth.ATTEMPT_MINUTES * 60)
+        return response
+
+    @app.get('/auth/google/callback')
+    def google_callback():
+        provider = google()
+        if provider is None:
+            return login_page(LOGIN_ERRORS['google_unavailable'], 503)
+        engine = app.extensions['db']
+        try:
+            attempt = auth.consume_attempt(engine, 'LOGIN', request.args.get('state', ''),
+                                           request.cookies.get(auth.BROWSER_COOKIE, ''))
+            if request.args.get('error'):
+                raise auth.SignInError('access_denied')
+            sub, email, name = provider.identity(request.args.get('code', ''), attempt.code_verifier, attempt.nonce)
+            login_name = auth.find_identity(engine, 'google', sub, email, name)
+            if login_name:
+                return signed_in(login_name, 'google')
+        except auth.SignInError as e:
+            return login_page(LOGIN_ERRORS.get(e.code, '登录失败，请重新登录。'), 400)
+        # First sign-in: a one-time registration bound to this browser; no account exists yet.
+        token, browser, _, _ = auth.start_attempt(engine, 'REGISTER', subject=sub, email=email, display_name=name)
+        response = redirect('/school-nav/upload/register?t=' + token, code=303)
+        set_cookie(response, auth.BROWSER_COOKIE, browser, auth.ATTEMPT_MINUTES * 60)
+        return response
+
+    def register_form(token, error='', status=200):
+        if 'csrf' not in session:
+            session['csrf'] = secrets.token_urlsafe(32)
+        pending = auth.peek_registration(app.extensions['db'], token, request.cookies.get(auth.BROWSER_COOKIE, ''))
+        if pending is None:
+            return login_page('注册页面已过期，请重新用 Google 登录。', 400)
+        html = render_template_string((ROOT/'backend/web/register.html').read_text(), csrf=session['csrf'],
+                                      token=token, error=error, email=pending.email or '',
+                                      companies=auth.companies(app.extensions['db'], app.config['ORG_CONTEXT']))
+        return html, status
+
+    @app.get('/register')
+    def register_page():
+        if google() is None:
+            return login_page(LOGIN_ERRORS['google_unavailable'], 503)
+        return register_form(request.args.get('t', ''))
+
+    @app.post('/register')
+    def register_submit():
+        if google() is None:
+            return login_page(LOGIN_ERRORS['google_unavailable'], 503)
+        token = request.form.get('t', '')
+        if not session.get('csrf') or not hmac.compare_digest(request.form.get('csrf', ''), session['csrf']):
+            return register_form(token, '页面已过期，请刷新后重试。', 400)
+        engine = app.extensions['db']
+        pending = auth.peek_registration(engine, token, request.cookies.get(auth.BROWSER_COOKIE, ''))
+        if pending is None:
+            return login_page('注册页面已过期，请重新用 Google 登录。', 400)
+        try:
+            login_name = auth.register(engine, pending, request.form.get('company', ''), app.config['ORG_CONTEXT'])
+            return signed_in(login_name, 'google')
+        except auth.SignInError as e:
+            if e.code == 'company_required':
+                return register_form(token, LOGIN_ERRORS['company_required'], 400)
+            return login_page(LOGIN_ERRORS.get(e.code, '注册失败，请重新登录。'), 400)
 
     @app.post('/api/logout')
     def logout():
+        if 'db' in app.extensions:
+            auth.end_session(app.extensions['db'], request.cookies.get(auth.SESSION_COOKIE))
         session.clear()
-        return jsonify(status='ok')
+        response = jsonify(status='ok')
+        response.delete_cookie(auth.SESSION_COOKIE, path=auth.COOKIE_PATH)
+        return response
 
     @app.after_request
     def headers(response):
@@ -178,12 +313,30 @@ def create_app(config=None):
                        real_uploads_enabled=app.config['REAL_UPLOADS'],
                        storage=storage_health(app))
 
+    def user_org():
+        """The organisation list narrowed to the current user's memberships (PRD 2.1)."""
+        org = app.config['ORG_CONTEXT']
+        pairs = allowed_pairs()
+        if pairs is None:
+            return org
+        operators_ = [dict(o, authorities=[a for a in o.get('authorities', []) if (a, o['code']) in pairs])
+                      for o in org['operators']]
+        operators_ = [o for o in operators_ if o['authorities']]
+        codes = {a for o in operators_ for a in o['authorities']}
+        authorities_ = [a for a in org['authorities'] if a['code'] in codes]
+        out = dict(org, authorities=authorities_, operators=operators_)
+        if org.get('default_authority') not in codes:
+            out['default_authority'] = authorities_[0]['code'] if authorities_ else None
+        if org.get('default_operator') not in {o['code'] for o in operators_}:
+            out['default_operator'] = operators_[0]['code'] if operators_ else None
+        return out
+
     @app.get('/api/context')
     def context():
-        return jsonify(dict(app.config['ORG_CONTEXT'], vehicle_body_groups=list(VEHICLE_BODY_GROUPS)))
+        return jsonify(dict(user_org(), vehicle_body_groups=list(VEHICLE_BODY_GROUPS)))
 
     def selected_org(form):
-        org = app.config['ORG_CONTEXT']
+        org = user_org()
         authority = next((a for a in org['authorities'] if a['code'] == form.get('authority')), None)
         operator = next((o for o in org['operators'] if o['code'] == form.get('operator')), None)
         if not authority or not operator or authority['code'] not in operator.get('authorities', []):
@@ -313,7 +466,8 @@ def create_app(config=None):
         with lock:
             current=jobs.get(job_id)
             token=request.headers.get('X-Job-Token','')
-            if current is None or not hmac.compare_digest(token,current['token']):
+            if current is None or not hmac.compare_digest(token,current['token']) \
+                    or current.get('owner') != current_login():
                 return jsonify(error='not_found'),404
             if time.monotonic()-current['created']>app.config['JOB_TTL']:
                 return jsonify(error='expired'),410
@@ -323,8 +477,20 @@ def create_app(config=None):
     # --- Persistence: per-Run save, accessible Run library, saved versions ---
 
     def current_login():
-        # One configured account today; every write still records a real user row.
+        # The signed-in user (session, or the temporary admin via password/Basic). Without real-upload
+        # mode (local synthetic demo) the configured account is used.
+        login = g.get('login')
+        if login:
+            return login
+        if app.config['REAL_UPLOADS']:
+            raise StoreError('authentication_required', 401)
         return app.config['UPLOAD_USER']
+
+    def allowed_pairs():
+        """(authority, operator) codes the current user belongs to; None when accounts are not stored."""
+        if 'db' not in app.extensions:
+            return None
+        return auth.memberships(app.extensions['db'], current_login())
 
     def storage():
         if 'db' not in app.extensions:
@@ -344,6 +510,7 @@ def create_app(config=None):
             current = jobs.get(job_id)
             token = request.headers.get('X-Job-Token', '')
             live = current if current is not None and hmac.compare_digest(token, current['token']) \
+                and current.get('owner') == current_login() \
                 and time.monotonic() - current['created'] <= app.config['JOB_TTL'] else None
             snapshot = dict(live) if live and live.get('status') == 'needs_review' else None
         if request.path.endswith('/compare') and snapshot is None:
@@ -474,9 +641,19 @@ def create_app(config=None):
 
     def format_admin():
         login = current_login()
-        if login not in (app.config['FORMAT_ADMINS'] or [app.config['UPLOAD_USER']]):
-            raise StoreError('forbidden', 403)
-        return login
+        admins = app.config['FORMAT_ADMINS'] or [app.config['UPLOAD_USER']]
+        if login in admins:
+            return login
+        # Also by user ID (ARCHITECTURE 8.4.2); never by e-mail or display name.
+        if 'db' in app.extensions:
+            from .store import user_id
+            with app.extensions['db'].connect() as conn:
+                try:
+                    if user_id(conn, login) in admins:
+                        return login
+                except StoreError:
+                    pass
+        raise StoreError('forbidden', 403)
 
     @app.get('/api/formats')
     def formats_overview():

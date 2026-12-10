@@ -61,7 +61,19 @@ python3 deploy/install_release.py --source /tmp/school-nav-src --commit <sha> \
 
 数据库只保存所选 Run 的路线、路点和加密学生资料；不保存 PDF，也不保存整份解析结果。
 
-## 备份集
+## Google 登录（迁移 0006）
+
+部署顺序：备份 → `manage migrate`（到 `0006_sign_in`）→ 在 `/etc/school-nav/upload.env` 加下列变量 → 重启 `school-nav-upload` 和 `school-nav-recheck`。
+
+| 变量 | 说明 |
+| --- | --- |
+| `GOOGLE_CLIENT_ID` | Google Cloud Console 的 Web OAuth 客户端 ID |
+| `GOOGLE_CLIENT_SECRET` | 客户端密钥，只放这个私有环境文件 |
+| `PUBLIC_BASE_URL` | 固定外部基址，例如 `https://zlm-oracle.duckdns.org:5050/school-nav` |
+| `PASSWORD_LOGIN` | 默认开启临时管理员密码登录；设 `0` 关闭（同时关闭 Basic） |
+
+控制台“已获授权的重定向 URI”填 `<PUBLIC_BASE_URL>/upload/auth/google/callback`，必须与服务端完全一致。三个 Google 变量缺任一项时，登录页显示“Google 登录暂不可用”，管理员密码登录照常。服务器需能访问 `accounts.google.com`、`oauth2.googleapis.com` 和 `www.googleapis.com`。
+
 
 每个备份集是 `<UTC 时间>.sqlite3.age`、`.manifest.age` 和最后写入的 `.complete` 标记。数据库为在线备份 API 生成的全量快照，经 `integrity_check`；清单含 schema 版本、快照 SHA-256、所需密钥版本，且声明不含原 PDF。上传后重新读取核对校验值，通过后才写 `.complete`。每个集可独立恢复，没有增量链。清理删除超过保留期的集和超过一天仍未完成的集，删除失败即报错。
 

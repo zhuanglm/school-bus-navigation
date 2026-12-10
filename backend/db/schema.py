@@ -508,5 +508,31 @@ version_run_notes = Table(
     Column('enc_note', LargeBinary, nullable=False), Column('key_version', Integer, nullable=False),
     UniqueConstraint('version_id'))
 
-TABLE_COUNT = 35
+# --- Sign-in (ARCHITECTURE 8.4) ------------------------------------------------
+# A provider identity (provider + its stable subject) maps to one user. E-mail and name are
+# contact/display details only, never used to find or merge an account.
+user_identities = Table(
+    'user_identities', metadata, pk(),
+    fk('user_id', 'users.id'), Column('provider', Text, nullable=False), Column('subject', Text, nullable=False),
+    Column('email', Text), Column('display_name', Text), ts('created_at'), ts('last_login_at'),
+    UniqueConstraint('provider', 'subject'), nonblank('subject'), enum_check('provider', ('google',)))
+
+# One sign-in attempt or one pending registration: short lived, used once, bound to the browser
+# that started it (only hashes of the state, browser and registration tokens are stored).
+oidc_login_states = Table(
+    'oidc_login_states', metadata, pk(),
+    Column('purpose', Text, nullable=False), Column('provider', Text, nullable=False),
+    Column('state_hash', Text, nullable=False, unique=True), Column('browser_hash', Text, nullable=False),
+    Column('nonce', Text), Column('code_verifier', Text),
+    Column('subject', Text), Column('email', Text), Column('display_name', Text),
+    ts('created_at'), ts('expires_at'), ts('consumed_at', nullable=True),
+    enum_check('purpose', ('LOGIN', 'REGISTER')))
+
+user_sessions = Table(
+    'user_sessions', metadata, pk(),
+    Column('token_hash', Text, nullable=False, unique=True), fk('user_id', 'users.id'),
+    Column('method', Text, nullable=False), ts('created_at'), ts('expires_at'), ts('revoked_at', nullable=True),
+    enum_check('method', ('google', 'password')))
+
+TABLE_COUNT = 38
 assert len(metadata.tables) == TABLE_COUNT, sorted(metadata.tables)
