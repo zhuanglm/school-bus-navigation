@@ -15,7 +15,7 @@ def load(name):
     return module
 
 
-def parse_preview(path, configs=None):
+def parse_preview(path, configs=None, trace=None):
     import pdfplumber
     from . import parser_engine
     if configs is None:
@@ -35,7 +35,7 @@ def parse_preview(path, configs=None):
         # Two configs claim the same file: their detection is too broad. Never pick one.
         return dict(status='failed', error='format_conflict')
     cfg = matched[0]
-    parsed = parser_engine.parse(str(path), cfg)
+    parsed = parser_engine.parse(str(path), cfg, trace)
     if not parsed['runs']:
         return dict(status='failed', error='no_runs')
     # route_totals is the only check in the engine's list so far (Voyago's redundant totals).
@@ -70,6 +70,58 @@ def parse_preview(path, configs=None):
                 document_warning_count=len(parsed['warnings']), runs=runs)
 
 
+def diff_paths(old, new, path=''):
+    """Where two preview results differ, as paths only (values may hold student data)."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        out = []
+        for k in sorted(set(old) | set(new), key=str):
+            if k == 'format' and not path:
+                continue
+            if k not in old or k not in new:
+                out.append(f'{path}.{k}'.lstrip('.'))
+            else:
+                out += diff_paths(old[k], new[k], f'{path}.{k}')
+        return out
+    if isinstance(old, list) and isinstance(new, list):
+        out = [] if len(old) == len(new) else [f'{path}.length'.lstrip('.')]
+        for i, (a, b) in enumerate(zip(old, new)):
+            out += diff_paths(a, b, f'{path}[{i}]')
+        return out
+    return [] if old == new else [path.lstrip('.')]
+
+
+def trial(path, yaml_text, configs=None):
+    """Format lab: parse a sample with a draft config, without touching any saved data.
+
+    Reports whether the draft recognises the file, which other configs also claim it,
+    how each line was classified (student and unknown lines masked), and, when the
+    format already has an effective config, where the draft's result differs from it.
+    """
+    import pdfplumber
+    from . import parser_engine
+    try:
+        cfg = parser_engine.load_config_text(yaml_text)
+    except parser_engine.ConfigError as exc:
+        return dict(status='failed', error='config_invalid', detail=str(exc))
+    if configs is None:
+        configs = parser_engine.enabled_configs(os.environ.get('SCHOOL_NAV_DATABASE_URL'))
+    with pdfplumber.open(path) as pdf:
+        first = (pdf.pages[0].extract_text() or '') if pdf.pages else ''
+    others = [c for c in configs if c['format_id'] != cfg['format_id']]
+    current = next((c for c in configs if c['format_id'] == cfg['format_id']), None)
+    trace = []
+    result = parse_preview(path, configs=[cfg], trace=trace)
+    compare = None
+    if current is not None and current['_sha256'] != cfg['_sha256']:
+        before = parse_preview(path, configs=[current])
+        paths = diff_paths(before, result)
+        compare = dict(against=parser_engine.format_info(current), changed=len(paths), paths=paths[:200])
+    return dict(status='done', format_id=cfg['format_id'], config_sha256=cfg['_sha256'],
+                detected=bool(parser_engine.detect([cfg], first)),
+                conflicts=[c['format_id'] for c in parser_engine.detect(others, first)],
+                result=result, trace=trace, compare=compare)
+
+
 def main():
     # Limits apply to this child process only, never to Gunicorn or other apps.
     import resource
@@ -77,6 +129,10 @@ def main():
     if sys.platform.startswith('linux'):
         resource.setrlimit(resource.RLIMIT_AS, (768*1024*1024, 768*1024*1024))
     try:
+        if len(sys.argv) == 4 and sys.argv[2] == '--trial':
+            print(json.dumps(trial(Path(sys.argv[1]), Path(sys.argv[3]).read_text(encoding='utf-8')),
+                             ensure_ascii=False))
+            return
         result = parse_preview(Path(sys.argv[1]))
         if result.get('runs'):
             from .map_builder import add_maps

@@ -16,11 +16,12 @@ from sqlalchemy import insert
 from backend import parser_engine as engine
 from backend.db import new_id, utcnow, write_tx
 from backend.db.schema import parser_configs
-from backend.demo_pdf import demo_pdf
+from backend.demo_pdf import demo_busplanner_pdf, demo_pdf
 from backend.parser_worker import load, parse_preview
 from storage_helpers import StorageCase
 
 VOYAGO = (engine.BUILTIN_DIR / 'voyago-route-directions.yaml').read_text(encoding='utf-8')
+BUSPLANNER = (engine.BUILTIN_DIR / 'busplanner-run-directions.yaml').read_text(encoding='utf-8')
 
 
 def tricky_pdf():
@@ -131,6 +132,43 @@ class GoldenTest(unittest.TestCase):
         self.assertTrue(any('orphan note' in i for i in run['issues']))
 
 
+class BusPlannerTest(unittest.TestCase):
+    def test_synthetic_browser_print_parses_and_passes_every_check(self):
+        with Pdf(demo_busplanner_pdf()) as path:
+            result = parse_preview(path)
+        self.assertEqual(result['format']['format_id'], 'busplanner-run-directions')
+        self.assertEqual(result['document_warning_count'], 0)
+        run, = result['runs']
+        self.assertEqual((run['status'], run['parser_issue_count'], run['checks']['ok']), ('needs_review', 0, True))
+        self.assertEqual(run['comments'], ['FICTIONAL COMMENT'])
+        self.assertEqual([(s['seq'], s['load'], len(s['students'])) for s in run['stops']], [(1, 2, 2), (2, 1, 1), (3, 3, 0)])
+        self.assertEqual(run['stops'][0]['intersection_qualifier'], 'SE')
+        self.assertEqual(run['stops'][2]['extra_times'], ['7:08 AM'])
+        # The student list carried over the page break stays with stop 2; the repeated page header does not.
+        self.assertEqual(run['stops'][1]['students'][0]['grade'], 'JK')
+        self.assertEqual([s['action'] for s in run['steps'] if s['kind'] == 'move'],
+                         ['Start', 'Continue', 'Sharp Right', 'Left', 'End'])
+
+    def test_each_format_only_recognises_its_own_files(self):
+        cfgs = engine.builtin_configs()
+        for data, expected in ((demo_pdf(), 'voyago-route-directions'), (demo_busplanner_pdf(), 'busplanner-run-directions')):
+            with Pdf(data) as path:
+                self.assertEqual(parse_preview(path, configs=cfgs)['format']['format_id'], expected)
+
+    def test_trace_masks_student_lines(self):
+        cfg = engine.load_config_text(BUSPLANNER)
+        trace = []
+        with Pdf(demo_busplanner_pdf()) as path:
+            engine.parse(path, cfg, trace)
+        text = json.dumps(trace)
+        for name in ('Example, Fictional', 'Sample, Person', 'Another, Example'):
+            self.assertNotIn(name, text)
+        self.assertIn('XXX: XX Xxxxxxx, Xxxxxxxxx*', text)
+        kinds = {t['kind'] for t in trace}
+        self.assertTrue({'student', 'stop', 'move', 'dropped', 'extra_time', 'line:start_run'} <= kinds)
+        self.assertNotIn('synthetic', text)   # the footer's file path is masked too
+
+
 class ConfigCheckTest(unittest.TestCase):
     def refuse(self, text, message):
         with self.assertRaises(engine.ConfigError) as ctx:
@@ -151,8 +189,17 @@ class ConfigCheckTest(unittest.TestCase):
 
     def test_builtin_loads_with_hash(self):
         cfgs = engine.builtin_configs()
-        self.assertEqual([c['format_id'] for c in cfgs], ['voyago-route-directions'])
-        self.assertEqual(len(cfgs[0]['_sha256']), 64)
+        self.assertEqual([c['format_id'] for c in cfgs], ['busplanner-run-directions', 'voyago-route-directions'])
+        self.assertTrue(all(len(c['_sha256']) == 64 for c in cfgs))
+
+    def test_patterns_run_under_re2(self):
+        # Look-around and back-references are not RE2: refused instead of risking a stalled server.
+        self.refuse(VOYAGO.replace("first_word: '^[A-Z]{2,4}:$'", "first_word: '^(?=[A-Z])\\w+:$'"), 'RE2')
+        self.refuse(VOYAGO.replace("first_word: '^[A-Z]{2,4}:$'", "first_word: '^(a)\\1$'"), 'RE2')
+
+    def test_append_to_only_on_run_lines(self):
+        self.refuse(BUSPLANNER.replace("run: present, do: run, append_to: comments", "do: header, append_to: comments"),
+                    'append_to')
 
 
 class WorkerTest(unittest.TestCase):
@@ -185,14 +232,15 @@ class EnabledConfigTest(StorageCase, unittest.TestCase):
                 enabled_by=self.user if state == 'ENABLED' else None, enabled_at=now if state == 'ENABLED' else None))
 
     def test_enabled_row_replaces_builtin_and_bad_rows_are_ignored(self):
-        self.assertEqual(engine.enabled_configs(self.url)[0]['_source'], 'builtin')
+        def voyago():
+            return next(c for c in engine.enabled_configs(self.url) if c['format_id'] == 'voyago-route-directions')
+        self.assertEqual(voyago()['_source'], 'builtin')
         self.add(1, VOYAGO, state='DRAFT')
-        self.assertEqual(engine.enabled_configs(self.url)[0]['_source'], 'builtin')
+        self.assertEqual(voyago()['_source'], 'builtin')
         self.add(2, VOYAGO.replace('title: Voyago Route Directions', 'title: Voyago v2'))
-        cfgs = engine.enabled_configs(self.url)
-        self.assertEqual((cfgs[0]['_source'], cfgs[0]['_version'], cfgs[0]['title']), ('table', 2, 'Voyago v2'))
+        self.assertEqual((voyago()['_source'], voyago()['_version'], voyago()['title']), ('table', 2, 'Voyago v2'))
         self.add(1, 'not: [valid', format_id='broken-format')
-        self.assertEqual(len(engine.enabled_configs(self.url)), 1)
+        self.assertEqual(len(engine.enabled_configs(self.url)), 2)
 
     def test_one_enabled_version_per_format(self):
         self.add(1, VOYAGO)
@@ -202,7 +250,7 @@ class EnabledConfigTest(StorageCase, unittest.TestCase):
     def test_missing_table_falls_back_to_builtins(self):
         path = tempfile.mktemp(suffix='.db')
         try:
-            self.assertEqual(engine.enabled_configs(f'sqlite:///{path}')[0]['_source'], 'builtin')
+            self.assertEqual({c['_source'] for c in engine.enabled_configs(f'sqlite:///{path}')}, {'builtin'})
         finally:
             if os.path.exists(path):
                 os.unlink(path)

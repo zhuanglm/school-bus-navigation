@@ -14,6 +14,7 @@ import hashlib
 from pathlib import Path
 import re
 
+import re2
 import yaml
 
 ENGINE_VERSION = '1.0.0'
@@ -55,10 +56,15 @@ def _keys(d, allowed, where, required=()):
 def _pattern(p, where):
     _need(isinstance(p, str) and p, f'{where}: pattern must be text')
     _need(len(p) <= MAX_PATTERN, f'{where}: pattern longer than {MAX_PATTERN}')
+    return _re2(p, where)
+
+
+def _re2(p, where):
+    # RE2 runs in linear time, so a badly written pattern cannot stall the server.
     try:
-        return re.compile(p)
-    except re.error as exc:
-        raise ConfigError(f'{where}: bad pattern ({exc})') from None
+        return re2.compile(p)
+    except Exception:
+        raise ConfigError(f'{where}: bad pattern (RE2 syntax, no look-around or back-references)') from None
 
 
 def _strings(v, where):
@@ -74,7 +80,7 @@ def _cols(v, where):
 
 def _check_line(rule, i):
     where = f'lines[{i}]'
-    _keys(rule, ('regex', 'startswith', 'contains', 'run', 'do', 'search', 'rest_as', 'types'), where, ('do',))
+    _keys(rule, ('regex', 'startswith', 'contains', 'run', 'do', 'search', 'rest_as', 'types', 'append_to'), where, ('do',))
     _need(rule['do'] in LINE_DO, f'{where}: unknown do {rule["do"]!r}')
     _need(sum(k in rule for k in ('regex', 'startswith', 'contains')) == 1,
           f'{where}: exactly one of regex, startswith, contains')
@@ -93,6 +99,9 @@ def _check_line(rule, i):
     if 'types' in rule:
         _need(isinstance(rule['types'], dict) and all(t in TYPES for t in rule['types'].values()),
               f'{where}: types must map to int or float')
+    if 'append_to' in rule:
+        _need(rule['do'] == 'run' and rule.get('run') == 'present' and isinstance(rule['append_to'], str)
+              and re.fullmatch(r'[a-z_]{1,32}', rule['append_to']), f'{where}: append_to needs do run, run present')
     if rule['do'] == 'start_run':
         _need('_re' in rule and 'run' in rule['_re'].groupindex, f'{where}: start_run needs a regex with group run')
     if rule['do'] == 'generated':
@@ -166,7 +175,7 @@ def check_config(cfg):
     _keys(cfg['detect'], ('page1_contains',), 'detect', ('page1_contains',))
     _strings(cfg['detect']['page1_contains'], 'detect.page1_contains')
     page = cfg['page']
-    _keys(page, ('line_tolerance_pt', 'bold_font_contains', 'columns', 'split_glued'), 'page',
+    _keys(page, ('line_tolerance_pt', 'bold_font_contains', 'columns', 'split_glued', 'drop_lines', 'edge_pt'), 'page',
           ('line_tolerance_pt', 'bold_font_contains', 'columns'))
     cols = page['columns']
     _need(isinstance(cols, dict) and set(cols) == set(COLUMNS), f'page.columns: exactly {list(COLUMNS)}')
@@ -177,6 +186,13 @@ def check_config(cfg):
         _keys(page['split_glued'], ('boundary', 'prefixes'), 'page.split_glued', ('boundary', 'prefixes'))
         _need(page['split_glued']['boundary'] in COLUMNS, 'page.split_glued.boundary: unknown column')
         _strings(page['split_glued']['prefixes'], 'page.split_glued.prefixes')
+    _need(isinstance(page.get('edge_pt', 40), (int, float)), 'page.edge_pt: number')
+    drops = page.get('drop_lines', [])
+    _need(isinstance(drops, list) and len(drops) <= MAX_RULES, 'page.drop_lines: list')
+    for i, d in enumerate(drops):
+        _keys(d, ('regex', 'zone'), f'page.drop_lines[{i}]', ('regex',))
+        _need(d.get('zone', 'any') in ('top', 'bottom', 'any'), f'page.drop_lines[{i}].zone: top, bottom or any')
+        d['_re'] = _pattern(d['regex'], f'page.drop_lines[{i}].regex')
     _need(isinstance(cfg['lines'], list) and len(cfg['lines']) <= MAX_RULES, 'lines: list too long')
     for i, rule in enumerate(cfg['lines']):
         _check_line(rule, i)
@@ -198,11 +214,13 @@ def check_config(cfg):
     notes = cfg.get('notes', {})
     _keys(notes, ('kinds', 'default_kind', 'date_regex'), 'notes')
     if notes:
-        notes['_kinds'] = [(k, re.compile(p, re.I)) for k, p in notes.get('kinds', {}).items()
-                           if _pattern(p, f'notes.kinds.{k}')]
+        _need(isinstance(notes.get('kinds', {}), dict), 'notes.kinds: kind to pattern')
+        # Note keywords are matched ignoring case.
+        notes['_kinds'] = [(k, _pattern(p, f'notes.kinds.{k}') and _re2('(?i)' + p, f'notes.kinds.{k}'))
+                           for k, p in notes.get('kinds', {}).items()]
         if 'date_regex' in notes:
             _pattern(notes['date_regex'], 'notes.date_regex')
-            notes['_date'] = re.compile(notes['date_regex'], re.I)
+            notes['_date'] = _re2('(?i)' + notes['date_regex'], 'notes.date_regex')
     _strings(cfg['checks'], 'checks')
     _need(all(c in CHECKS for c in cfg['checks']), f'checks: only {list(CHECKS)}')
     return cfg
@@ -255,7 +273,7 @@ def detect(configs, first_page_text):
     return [c for c in configs if all(s in first_page_text for s in c['detect']['page1_contains'])]
 
 
-def lines_of(page, cfg):
+def lines_of(page, cfg, dropped=None):
     pg = cfg['page']
     glued = pg.get('split_glued')
     words = []
@@ -287,12 +305,31 @@ def lines_of(page, cfg):
             rows[key] = []
         rows[key].append(w)
     bold = pg['bold_font_contains']
+    edge = pg.get('edge_pt', 40)
     out = []
     for top, ws in rows.items():
         ws.sort(key=lambda w: w['x0'])
-        out.append(dict(top=top, words=ws, text=' '.join(w['text'] for w in ws),
-                        bold=all(bold in w['fontname'] for w in ws), x0=ws[0]['x0']))
+        line = dict(top=top, words=ws, text=' '.join(w['text'] for w in ws),
+                    bold=all(bold in w['fontname'] for w in ws), x0=ws[0]['x0'])
+        if _dropped(pg.get('drop_lines', ()), line, edge, page.height):
+            if dropped is not None:
+                dropped.append(line)
+            continue
+        out.append(line)
     return out
+
+
+def _dropped(drops, line, edge, height):
+    """Page furniture such as a browser's print header and footer."""
+    for d in drops:
+        zone = d.get('zone', 'any')
+        if zone == 'top' and line['top'] > edge:
+            continue
+        if zone == 'bottom' and line['top'] < height - edge:
+            continue
+        if d['_re'].search(line['text']):
+            return True
+    return False
 
 
 def cols(ws, cfg):
@@ -329,7 +366,12 @@ def _line_matches(rule, t, run):
     if 'contains' in rule:
         return {} if rule['contains'] in t else None
     m = rule['_re'].match(t)
-    return m.groupdict() if m else None
+    return _groups(rule['_re'], m) if m else None
+
+
+def _groups(pattern, m):
+    # In pattern order (RE2's groupdict order is not), so output key order is stable.
+    return {k: m.group(k) for k, _ in sorted(pattern.groupindex.items(), key=lambda kv: kv[1])}
 
 
 def _captures(rule, t, groups, strip):
@@ -370,15 +412,38 @@ def _when(w, ln, c):
     return True
 
 
-def parse(path, cfg):
-    """Parse one PDF with one config. Output matches the development parser's structure."""
+# Trace kinds whose text may hold a student's name or note, or something unrecognised:
+# the trace shows their shape only (letters masked), never the text.
+MASKED = {'student', 'note', 'orphan', 'unclassified', 'pre_run', 'dropped'}
+MAX_TRACE = 3000
+
+
+def mask(text):
+    return re.sub(r'[a-z]', 'x', re.sub(r'[A-Z]', 'X', text))
+
+
+def parse(path, cfg, trace=None):
+    """Parse one PDF with one config. Output matches the development parser's structure.
+
+    trace, when a list, receives how each line was classified (for the format lab).
+    """
     import pdfplumber
     doc = dict(file=str(path).split('/')[-1], header={}, runs=[], legend=None, generated=set(), warnings=[])
     st = dict(run=None, last_row=None, last_student=None)
+
+    def note(pn, ln, kind):
+        if trace is not None and len(trace) < MAX_TRACE:
+            text = ln['text']
+            trace.append(dict(page=pn, top=round(ln['top'], 1), kind=kind, bold=ln['bold'],
+                              text=mask(text) if kind in MASKED else text))
+
     with pdfplumber.open(path) as pdf:
         for pn, page in enumerate(pdf.pages, 1):
-            for ln in lines_of(page, cfg):
-                _parse_line(doc, st, cfg, pn, ln)
+            dropped = [] if trace is not None else None
+            for ln in lines_of(page, cfg, dropped):
+                note(pn, ln, _parse_line(doc, st, cfg, pn, ln))
+            for ln in dropped or ():
+                note(pn, ln, 'dropped')
     _finish(doc, cfg)
     doc['generated'] = sorted(doc['generated'])
     return doc
@@ -402,13 +467,16 @@ def _parse_line(doc, st, cfg, pn, ln):
             run = dict(_captures(rule, t, groups, strip=False), page_start=pn, steps=[], stops=[], issues=[])
             doc['runs'].append(run)
             st.update(run=run, last_row=None, last_student=None)
+        elif do == 'run' and 'append_to' in rule:
+            vals = _captures(rule, t, groups, strip=True)
+            run.setdefault(rule['append_to'], []).append(' '.join(str(v) for v in vals.values() if v is not None))
         elif do == 'run':
             run.update(_captures(rule, t, groups, strip=False))
-        return
+        return 'line:' + do
     if run is None:
         if cfg.get('before_first_run', 'warn') == 'warn':
             doc['warnings'].append(f'p{pn} unhandled pre-run line: {t[:60]}')
-        return
+        return 'pre_run'
     c = cols(ln['words'], cfg)
     for rule in cfg['rows']:
         w = rule['when']
@@ -417,11 +485,11 @@ def _parse_line(doc, st, cfg, pn, ln):
         if 'after' in w and st['last_row'] not in w['after']:
             if rule.get('orphan_issue'):
                 run['issues'].append(f'p{pn} orphan {rule["kind"]}: {t[:50]}')
-                return
+                return 'orphan'
             continue
-        _apply(rule, doc, st, cfg, pn, ln, c)
-        return
+        return _apply(rule, doc, st, cfg, pn, ln, c) or rule['kind']
     run['issues'].append(f'p{pn} unclassified: {t[:70]}')
+    return 'unclassified'
 
 
 def _apply(rule, doc, st, cfg, pn, ln, c):
@@ -434,7 +502,7 @@ def _apply(rule, doc, st, cfg, pn, ln, c):
         words = [w['text'] for w in ws]
         if len(words) <= max(rule['school_word'], rule['grade_word']):
             run['issues'].append(f'p{pn} short student line')
-            return
+            return 'orphan'
         school = words[rule['school_word']]
         suffix = rule.get('strip_suffix')
         if suffix and school.endswith(suffix):
@@ -448,7 +516,7 @@ def _apply(rule, doc, st, cfg, pn, ln, c):
         student = dict(school=school, grade=words[rule['grade_word']], name=name, flags=flags, notes=[], page=pn)
         if not run['stops']:
             run['issues'].append(f'p{pn} student before any stop')
-            return
+            return 'orphan'
         run['stops'][-1]['students'].append(student)
         st.update(last_student=student, last_row='student')
     elif kind == 'note':

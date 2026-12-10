@@ -55,6 +55,20 @@ class SavedRunsBrowserTest(StorageCase, unittest.TestCase):
                                 capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_format_lab_import_try_record_enable_retire(self):
+        from backend import parser_engine
+        from backend.demo_pdf import demo_busplanner_pdf
+        paths = []
+        for name, data in (('a.pdf', demo_busplanner_pdf('SYN.001')), ('b.pdf', demo_busplanner_pdf('SYN.002'))):
+            paths.append(Path(self.tmp.name, name))
+            paths[-1].write_bytes(data)
+        config = Path(self.tmp.name, 'config.yaml')
+        config.write_text((parser_engine.BUILTIN_DIR / 'busplanner-run-directions.yaml').read_text(encoding='utf-8')
+                          .replace('title: BusPlanner Run Directions Report', 'title: Browser test'), encoding='utf-8')
+        result = subprocess.run(['node', str(ROOT/'tests/formats_browser.cjs'), f'http://127.0.0.1:{self.server.server_port}',
+                                 str(config), *map(str, paths)], capture_output=True, text=True, timeout=180)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_route_check_row_says_why_a_leg_has_no_route(self):
         from backend.review import decide_point
         from backend.store import save_run, version_view

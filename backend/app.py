@@ -17,6 +17,7 @@ from flask import Flask, jsonify, request, send_file, session, redirect, render_
 from datetime import timedelta
 from .approval import activate, approval_status, approve, create_revision
 from .demo_pdf import demo_pdf
+from . import format_lab
 from .review import accept_conflict, checks, decide_point, request_recheck
 from .store import StoreError, library, save_run, stop_student_summary, update_vehicle, version_view
 from .student_view import redact_result
@@ -92,6 +93,8 @@ def create_app(config=None):
                       PERMANENT_SESSION_LIFETIME=timedelta(days=30),
                       ORG_CONTEXT=json.loads(os.environ['ORG_CONTEXT']) if os.environ.get('ORG_CONTEXT') else DEFAULT_ORG_CONTEXT,
                       DATABASE_URL=os.environ.get('SCHOOL_NAV_DATABASE_URL'),
+                      # Logins allowed to import and enable parser format configs; default: the upload account.
+                      FORMAT_ADMINS=[x.strip() for x in os.environ.get('SCHOOL_NAV_FORMAT_ADMINS', '').split(',') if x.strip()],
                       STATE_DIR=os.environ.get('SCHOOL_NAV_STATE_DIR', '/var/lib/school-nav'))
     if config:
         app.config.update(config)
@@ -127,7 +130,7 @@ def create_app(config=None):
                 and hmac.compare_digest((auth.username or '').encode(), app.config['UPLOAD_USER'].encode())
                 and hmac.compare_digest((auth.password or '').encode(), app.config['UPLOAD_PASSWORD'].encode())):
             return None
-        if request.endpoint in {'index', 'asset', 'library_page', 'version_page'}:
+        if request.endpoint in {'index', 'asset', 'library_page', 'version_page', 'formats_page'}:
             return redirect('/school-nav/upload/login')
         return jsonify(error='authentication_required'), 401
 
@@ -195,6 +198,14 @@ def create_app(config=None):
         return send_file(BytesIO(sample), mimetype='application/pdf',
                          download_name='synthetic-voyago.pdf', as_attachment=True)
 
+    def worker_env():
+        # The worker reads the enabled format configs itself; give it this app's database.
+        env = dict(os.environ)
+        env.pop('SCHOOL_NAV_DATABASE_URL', None)
+        if app.config['DATABASE_URL']:
+            env['SCHOOL_NAV_DATABASE_URL'] = app.config['DATABASE_URL']
+        return env
+
     def process(job_id, content, preferences, org):
         with lock:
             jobs[job_id]['status'] = 'parsing'
@@ -204,7 +215,7 @@ def create_app(config=None):
                 path.write_bytes(content)
                 path.chmod(0o600)
                 child = subprocess.run([sys.executable, '-m', 'backend.parser_worker', str(path)],
-                                       cwd=ROOT, capture_output=True,
+                                       cwd=ROOT, capture_output=True, env=worker_env(),
                                        timeout=app.config['PARSE_TIMEOUT'])
                 if child.returncode != 0 or len(child.stdout) > 8*1024*1024:
                     result = dict(status='failed', error='parse_failed')
@@ -428,6 +439,106 @@ def create_app(config=None):
         return jsonify(create_revision(engine, cipher, current_login(), version_id,
                                        request.headers.get('Idempotency-Key', '')))
 
+    # --- Format lab (docs/PARSER-PLUGINS.md 2.8): one format administrator imports, tries, enables ---
+
+    trials = {}
+
+    def format_admin():
+        login = current_login()
+        if login not in (app.config['FORMAT_ADMINS'] or [app.config['UPLOAD_USER']]):
+            raise StoreError('forbidden', 403)
+        return login
+
+    @app.get('/api/formats')
+    def formats_overview():
+        engine, _ = storage()
+        format_admin()
+        return jsonify(formats=format_lab.overview(engine))
+
+    @app.post('/api/formats/import')
+    def formats_import():
+        engine, _ = storage()
+        login = format_admin()
+        text = (request.get_json(silent=True) or {}).get('yaml')
+        if not isinstance(text, str) or not text.strip():
+            raise StoreError('config_required', 400)
+        return jsonify(format_lab.import_config(engine, login, text))
+
+    @app.get('/api/formats/<config_id>/yaml')
+    def formats_export(config_id):
+        engine, _ = storage()
+        format_admin()
+        name, text = format_lab.config_text(engine, config_id)
+        return send_file(BytesIO(text.encode('utf-8')), mimetype='text/yaml; charset=utf-8',
+                         download_name=f'{name}.yaml', as_attachment=True)
+
+    @app.post('/api/formats/<config_id>/trials')
+    def formats_trial(config_id):
+        engine, _ = storage()
+        login = format_admin()
+        _, text = format_lab.config_text(engine, config_id)
+        file = request.files.get('file')
+        if file is None:
+            raise StoreError('file_required', 400)
+        content = file.read(5*1024*1024+1)
+        if len(content) > 5*1024*1024:
+            raise StoreError('file_too_large', 413)
+        if not content.startswith(b'%PDF-'):
+            raise StoreError('pdf_required', 415)
+        try:
+            # Same isolation as uploads: a child process with CPU and memory limits; nothing kept.
+            with tempfile.TemporaryDirectory(prefix='school-nav-trial-') as temp:
+                pdf, cfg = Path(temp)/'sample.pdf', Path(temp)/'config.yaml'
+                pdf.write_bytes(content)
+                cfg.write_text(text, encoding='utf-8')
+                pdf.chmod(0o600)
+                child = subprocess.run([sys.executable, '-m', 'backend.parser_worker', str(pdf), '--trial', str(cfg)],
+                                       cwd=ROOT, capture_output=True, env=worker_env(),
+                                       timeout=app.config['PARSE_TIMEOUT'])
+            if child.returncode != 0 or len(child.stdout) > 8*1024*1024:
+                raise StoreError('parse_failed', 422)
+            trial = json.loads(child.stdout)
+        except subprocess.TimeoutExpired:
+            raise StoreError('parse_timeout', 422) from None
+        if trial.get('status') == 'failed':
+            raise StoreError(trial.get('error') or 'parse_failed', 422, detail=trial.get('detail'))
+        summary = format_lab.trial_summary(trial, hashlib.sha256(content).hexdigest())
+        trial_id = secrets.token_urlsafe(18)
+        with lock:
+            now = time.monotonic()
+            for key in [k for k, v in trials.items() if now - v['created'] > app.config['JOB_TTL']]:
+                del trials[key]
+            trials[trial_id] = dict(created=now, owner=login, config_id=config_id, summary=summary)
+        # Before display is authorised, the page gets counts per stop, never student names (PRD 11).
+        return jsonify(trial_id=trial_id, summary=summary, detected=trial['detected'], conflicts=trial['conflicts'],
+                       compare=trial.get('compare'), trace=trial['trace'], result=redact_result(trial['result']))
+
+    @app.post('/api/formats/<config_id>/trials/<trial_id>/confirm')
+    def formats_confirm(config_id, trial_id):
+        engine, _ = storage()
+        login = format_admin()
+        with lock:
+            trial = trials.get(trial_id)
+        if trial is None or trial['owner'] != login or trial['config_id'] != config_id \
+                or time.monotonic() - trial['created'] > app.config['JOB_TTL']:
+            raise StoreError('expired', 410)
+        reason = (request.get_json(silent=True) or {}).get('reason')
+        return jsonify(format_lab.confirm_sample(engine, login, config_id, trial['summary'], reason))
+
+    @app.post('/api/formats/<config_id>/enable')
+    def formats_enable(config_id):
+        engine, _ = storage()
+        return jsonify(format_lab.enable(engine, format_admin(), config_id, app.config['DATABASE_URL']))
+
+    @app.post('/api/formats/<config_id>/retire')
+    def formats_retire(config_id):
+        engine, _ = storage()
+        return jsonify(format_lab.retire(engine, format_admin(), config_id))
+
+    @app.get('/formats')
+    def formats_page():
+        return send_file(ROOT/'backend/web/formats.html')
+
     @app.get('/')
     def index():
         return send_file(ROOT/'backend/web/index.html')
@@ -442,7 +553,7 @@ def create_app(config=None):
 
     @app.get('/<name>')
     def asset(name):
-        if name not in {'app.js','map.js','login.js','style.css','library.js','library.css','version.js','review.js'}:
+        if name not in {'app.js','map.js','login.js','style.css','library.js','library.css','version.js','review.js','formats.js','formats.css'}:
             return jsonify(error='not_found'),404
         return send_file(ROOT/'backend/web'/name)
 
