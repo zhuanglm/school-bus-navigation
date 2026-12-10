@@ -825,6 +825,16 @@ class LocationLibraryTest(RegressionCase, unittest.TestCase):
         self.assertEqual(self.library_review(at_distance(A, 5, 90), heading='SW')[:2],
                          ('NEEDS_REVIEW', 'library_direction_differs'))
 
+    def test_the_same_point_from_another_direction_is_normal(self):
+        # Library and this Run's own position are one point (e.g. the intersection node): neither says which
+        # side the bus stops on, so the other travel direction is noted, not asked (owner, 2026-12-10).
+        self.assertEqual(self.library_review(at_distance(A, 0.5, 90), heading='SW')[:2],
+                         ('AUTO_NORMAL', 'library_same_point'))
+
+    def test_a_point_just_beside_it_from_another_direction_still_waits(self):
+        self.assertEqual(self.library_review(at_distance(A, 1.5, 90), heading='SW')[:2],
+                         ('NEEDS_REVIEW', 'library_direction_differs'))
+
     def preview(self, run):
         """An upload preview of run, exactly as the app builds it after the organisation check."""
         from backend.route_pipeline import build_maps, mark_library_choices, preview_inputs

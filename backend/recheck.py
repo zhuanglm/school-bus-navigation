@@ -44,7 +44,8 @@ STALE_RUNNING = timedelta(minutes=10)
 # semantics) are separate checks and are never passed by this tolerance.
 # Printed precision of route-book distances is kept as source information only.
 TOLERANCE_M = 30.0
-POINT_RULE = 'point-30m-2'  # 2: library positions agreeing with this Run are normal
+SAME_POINT_M = 1.0    # a library position this close to the Run's own one is the same point (owner, 2026-12-10)
+POINT_RULE = 'point-30m-3'  # 2: library positions agreeing with this Run are normal; 3: the same point in any direction
 TOLERANCE_RULE = dict(rule='business_tolerance', tolerance_m=TOLERANCE_M)
 log = logging.getLogger(__name__)
 
@@ -171,6 +172,10 @@ def point_auto(point, cands, open_kinds=()):
                           distance_m=min(gaps))
         if gaps and min(gaps) <= TOLERANCE_M and evidence.get('same_direction'):
             return dict(detail, state='NORMAL', reason='library_agrees')
+        if gaps and min(gaps) <= SAME_POINT_M:
+            # This Run's own position is the very same point (e.g. both the intersection node): neither says
+            # which side the bus stops on, so a different travel direction changes nothing. Noted, not asked.
+            return dict(detail, state='NORMAL', reason='library_same_point')
         why = 'library_without_own_position' if not gaps else \
             'library_direction_differs' if not evidence.get('same_direction') else 'library_offset'
         return dict(detail, state='REVIEW', reason=why)

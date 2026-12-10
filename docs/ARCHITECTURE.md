@@ -454,7 +454,7 @@ OSM 常把转弯画成两条有名道路之间几米长的无名路段（例如�
 - **写入：** `decide_point` 每次决定后调用 `record_point`：先退役该路点的旧条目；若当前是人工 CONFIRM，再写入新条目。自动正常不写入。`manage build-location-library` 从全部人工确认点建库并作用到所有草稿。
 - **上传预览（2026-12-10）：** 与保存后的草稿走同一条定位与路由流程（见 5.2.0），库位置在预览中就作为候选显示。
 - **读取：** 保存新 Run 时（以及建库命令对已有草稿）调用 `apply`：对未确认的站点按匹配键在同一运输局内精确匹配，命中条目以 `source_type='INHERITED'`、`evidence.origin='location_library'` 写入 `point_candidates`（沿用现有来源枚举，避免重建带触发器的表），证据含条目、来源版本、确认时间和方向是否相同；1 米内重复条目只给一次。冻结版本不变。
-- **优先：** `plan_candidates` 在存在库候选时只取库候选作为计划位置，路线检查按它进行；地图参考照常比较。`point_auto` 把库候选与本 Run 自己的候选（`own_candidates`，不含库和地图参考）比较：最近距离 ≤30 米且到达方向相同（双方已知）→ `NORMAL / library_agrees`；否则 `REVIEW`，原因 `library_offset`、`library_direction_differs` 或 `library_without_own_position`，库候选预先选中待人工确认。自动结果不写成 CONFIRM，也不写入库。规则 `point-30m-2`。多个相距超过 1 米的库条目时按多候选处理，由人选择。
+- **优先：** `plan_candidates` 在存在库候选时只取库候选作为计划位置，路线检查按它进行；地图参考照常比较。`point_auto` 把库候选与本 Run 自己的候选（`own_candidates`，不含库和地图参考）比较：最近距离 ≤30 米且到达方向相同（双方已知）→ `NORMAL / library_agrees`；两者相距 ≤1 米（同一点，例如同一路口节点）时行驶方向不同也 `NORMAL / library_same_point`（产品负责人 2026-12-10 决定，规则 `point-30m-3`）；否则 `REVIEW`，原因 `library_offset`、`library_direction_differs` 或 `library_without_own_position`，库候选预先选中待人工确认。自动结果不写成 CONFIRM，也不写入库。规则 `point-30m-2`。多个相距超过 1 米的库条目时按多候选处理，由人选择。
 - **不加密：** 门牌地址以明文保存（产品负责人 2026-12-08 决定）。学生字段加密（8.2.1）不变。
 
 ### 5.4 可替换
