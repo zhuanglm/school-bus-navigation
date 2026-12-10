@@ -20,7 +20,7 @@ from .db import new_id, utcnow
 from .db.schema import (authority_operators, location_library, point_candidates, point_decisions, transport_authorities,
                         trip_versions, trips, version_moves, version_points, version_steps, version_stops)
 
-RULE = 'library-key-1'
+RULE = 'library-key-2'  # 2: apostrophes join the word
 ORIGIN = 'location_library'
 WORDS = {'STREET': 'ST', 'ROAD': 'RD', 'DRIVE': 'DR', 'AVENUE': 'AVE', 'AV': 'AVE', 'CRESCENT': 'CRES',
          'BOULEVARD': 'BLVD', 'COURT': 'CRT', 'CT': 'CRT', 'PLACE': 'PL', 'LANE': 'LN', 'TERRACE': 'TERR',
@@ -33,7 +33,9 @@ INTERSECTION = re.compile(r'\s+(?:AT|&|AND|/|@)\s+')
 def normalise(text):
     """Upper case, punctuation to spaces, one spelling for common street words and directions."""
     text = re.sub(r'\([^)]*\)', ' ', (text or '').upper())   # rider counts, (C) markers
-    text = re.sub(r"[.,;:'\"#]", ' ', text)
+    text = re.sub(r'\s+EFF:\s*\S+.*$', ' ', text)            # "Eff: 6/24/2024": effective date, not the place
+    text = re.sub(r"['\u2019`]", '', text)        # SHIRLEY'S = SHIRLEYS: route books print both
+    text = re.sub(r"[.,;:\"#]", ' ', text)
     return ' '.join(WORDS.get(w, w) for w in text.split())
 
 

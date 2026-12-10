@@ -91,6 +91,10 @@ window.routeMap=function(run,lang){
    const layer=svgNode('g');svg.append(layer);
    const line=(coords,cls)=>{const path=svgNode('polyline',{points:coords.map(p=>xy(p).join(',')).join(' '),class:cls,fill:'none','vector-effect':'non-scaling-stroke'});layer.append(path);return path;};
    for(const coords of mapping.context)line(coords,'context-road');
+   // Street names: shown once the road piece is long enough on screen for its text, so zooming in reveals more.
+   const roadLabels=[];
+   for(const label of mapping.labels||[]){const [x,y]=xy(label.coordinates),[a,b]=label.along.map(xy);let angle=Math.atan2(b[1]-a[1],b[0]-a[0])*180/Math.PI;if(angle>90)angle-=180;if(angle<-90)angle+=180;
+    const text=svgNode('text',{class:'road-label','text-anchor':'middle',y:-3});text.textContent=label.name;layer.append(text);roadLabels.push({text,x,y,angle,span:Math.hypot(b[0]-a[0],b[1]-a[1]),need:label.name.length*6.2+12});}
    for(const segment of mapping.segments){if(segment.coordinates){line(segment.coordinates,segment.check_current===false&&segment.check_state&&segment.check_state!=='NOT_CHECKED'?'candidate-road stale-road':'candidate-road');if(segment.bridge?.coordinates?.length>1)line(segment.bridge.coordinates,'bridged-road');}else if(segment.partial_coordinates)line(segment.partial_coordinates,'candidate-road partial-school-road');else for(const option of segment.candidate_paths||[]){const path=line(option.coordinates,'ambiguous-road');const title=svgNode('title');title.textContent=`${option.from_candidate} → ${option.to_candidate} · ${toleranceLabels.alternative}`;path.append(title);path.onclick=()=>{const stop=run.stops.find(s=>s.seq===Number.parseInt(option.to_candidate,10));if(stop)showStop(stop);};}}
    const markers=[],reviewMarkers=[];
    for(const stop of points){const [x,y]=xy(stop.map.coordinates),group=svgNode('g',{class:'stop-marker'+(stop.review?({CONFIRMED:' confirmed-stop',AUTO_NORMAL:' confirmed-stop auto-normal',NEEDS_REVIEW:' distance-inferred',NOT_CHECKED:' not-checked'}[stop.review.state]||''):stop.location_state==='CONFIRMED'?' confirmed-stop':stop.map.status==='distance_inferred_candidate'?' distance-inferred':''),role:'button',tabindex:'0','aria-label':`${stop.seq}. ${stop.name}`});const circle=svgNode('circle',{cx:0,cy:0,r:14});const text=svgNode('text',{x:0,y:5,'text-anchor':'middle'});text.textContent=stop.seq;group.append(circle,text);group.onclick=()=>showStop(stop);group.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();showStop(stop);}};layer.append(group);markers.push({group,x,y});}
@@ -107,6 +111,7 @@ window.routeMap=function(run,lang){
      const rect=svg.getBoundingClientRect();
      const markerScale=Math.max(box[2]/(rect.width||900),box[3]/(rect.height||520));
      for(const {group,x,y} of [...markers,...reviewMarkers])group.setAttribute('transform',`translate(${x} ${y}) scale(${markerScale})`);
+     for(const l of roadLabels){const show=l.span/markerScale>=l.need;l.text.setAttribute('visibility',show?'visible':'hidden');if(show)l.text.setAttribute('transform',`translate(${l.x} ${l.y}) rotate(${l.angle}) scale(${markerScale})`);}
    };
    requestAnimationFrame(()=>{
      if(!svg.isConnected)return;

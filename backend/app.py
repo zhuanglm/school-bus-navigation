@@ -365,23 +365,24 @@ def create_app(config=None):
     road_cache = {}
 
     def road_context(coords):
-        """Local road lines around the version's own coordinates, for drawing and manual placement."""
+        """Local road lines and street names around the version's own coordinates, for drawing and placement."""
         folder = os.environ.get('MAP_DATA_DIR')
         if not coords or not folder or not Path(folder).is_dir():
-            return []
+            return [], []
         from .map_builder import RoadMap
         from .recheck import map_fingerprint
         key = (folder, map_fingerprint(folder))
         with lock:
             if key not in road_cache:
                 road_cache.clear()
-                road_cache[key] = RoadMap(folder).context  # read-only lines; never mutated here
-            lines = road_cache[key]
+                road_cache[key] = RoadMap(folder)  # read-only here: lines and labels only, never routed
+            roads = road_cache[key]
         xmin, xmax = min(p[0] for p in coords), max(p[0] for p in coords)
         ymin, ymax = min(p[1] for p in coords), max(p[1] for p in coords)
         pad_x, pad_y = max(.01, (xmax - xmin) * .5), max(.01, (ymax - ymin) * .5)
-        return [line for line in lines if max(p[0] for p in line) >= xmin - pad_x and min(p[0] for p in line)
-                <= xmax + pad_x and max(p[1] for p in line) >= ymin - pad_y and min(p[1] for p in line) <= ymax + pad_y]
+        lines = [line for line in roads.context if max(p[0] for p in line) >= xmin - pad_x and min(p[0] for p in line)
+                 <= xmax + pad_x and max(p[1] for p in line) >= ymin - pad_y and min(p[1] for p in line) <= ymax + pad_y]
+        return lines, roads.labels_within(xmin - pad_x, xmax + pad_x, ymin - pad_y, ymax + pad_y)
 
     @app.get('/api/versions/<version_id>')
     def saved_version(version_id):
@@ -389,7 +390,7 @@ def create_app(config=None):
         view = version_view(engine, current_login(), version_id)
         coords = [c['coordinates'] for s in view['run']['stops'] for c in s['candidates']]
         coords += [s['map']['coordinates'] for s in view['run']['stops'] if s['map'].get('coordinates')]
-        view['run']['map']['context'] = road_context(coords)
+        view['run']['map']['context'], view['run']['map']['labels'] = road_context(coords)
         return jsonify(view)
 
     @app.get('/api/versions/<version_id>/stops/<stop_id>/students')

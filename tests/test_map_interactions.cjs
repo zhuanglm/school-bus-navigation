@@ -139,3 +139,17 @@ assert(libraryMarker);libraryMarker.onclick();
 assert(has(libraryView,'位置库中人工确认过的位置（候选）'));
 assert(has(libraryView,'这个位置不在本次路书写的道路上'));
 console.log('PASS: a library position in the upload preview stays visible as a candidate even when it does not fit the route book');
+// Street names appear as the map is zoomed in: a label shows once its road piece is long enough on screen.
+{
+ viewport={width:900,height:520};frames.length=0;
+ const labelled={stops:[{seq:1,name:'A',students:[],map:{coordinates:[-76,45]}},{seq:2,name:'B',students:[],map:{coordinates:[-75.9,45.05]}}],
+  map:{located_stops:2,total_stops:2,context:[],segments:[],labels:[{name:"Shirley's Brook Drive",coordinates:[-75.9995,45.0002],along:[[-76,45],[-75.999,45.0004]]}]}};
+ const view=context.window.routeMap(labelled,'zh');frames.forEach(fn=>fn());
+ const els=descendants(view),text=els.find(e=>e.attrs.class==='road-label'),plus=els.find(e=>e.className==='map-controls').children[0];
+ assert.equal(text.textContent,"Shirley's Brook Drive");
+ assert.equal(text.attrs.visibility,'hidden');                  // whole route: too short to read
+ for(let i=0;i<20;i++)plus.onclick();
+ assert.equal(text.attrs.visibility,'visible');                 // zoomed in: the name is shown along the road
+ assert(/rotate\(/.test(text.attrs.transform));
+ console.log('PASS: street names appear along their roads when zoomed in');
+}

@@ -13,12 +13,13 @@ from .location_quality import classify_distance
 ALIASES={'ST':'STREET','RD':'ROAD','DR':'DRIVE','AVE':'AVENUE','CRES':'CRESCENT','CIR':'CIRCLE','CRT':'COURT','CT':'COURT','BLVD':'BOULEVARD','LN':'LANE','PKWY':'PARKWAY','PKY':'PARKWAY','PL':'PLACE','TER':'TERRACE','TERR':'TERRACE','HWY':'HIGHWAY'}
 
 def norm(value):
-    words=re.sub(r'[^A-Z0-9 ]',' ',value.upper()).split()
+    # A possessive apostrophe joins the word (SHIRLEY'S = SHIRLEYS: route books print both); other marks split.
+    words=re.sub(r'[^A-Z0-9 ]',' ',re.sub(r"['\u2019`]",'',value.upper())).split()
     return ' '.join(ALIASES.get(w,w) for w in words)
 
 class RoadMap:
     def __init__(self,folder):
-        self.nodes={};self.roads=collections.defaultdict(set);self.edges=collections.defaultdict(list);self.known={};self.context=[];self.addresses=[];self.schools=[];self.service_roads=set();self.service_subtypes={};self.way_access={};self.service_oneway=set();self.way_roads={};self.edge_sources={};self.access_aliases={};self.road_cache={};self.comparison_reverse=None;self.access_groups={};self.reference_access_way=None;self.snapshot_sources=[]
+        self.nodes={};self.roads=collections.defaultdict(set);self.edges=collections.defaultdict(list);self.known={};self.context=[];self.addresses=[];self.schools=[];self.service_roads=set();self.service_subtypes={};self.way_access={};self.named_lines=[];self.service_oneway=set();self.way_roads={};self.edge_sources={};self.access_aliases={};self.road_cache={};self.comparison_reverse=None;self.access_groups={};self.reference_access_way=None;self.snapshot_sources=[]
         elements={}
         # Preserve the full feasibility road snapshot, including unnamed service ways.
         # Later area data replaces matching OSM objects, not the entire old coverage.
@@ -45,6 +46,7 @@ class RoadMap:
             ns=[n for n in w.get('nodes',[]) if n in self.nodes]
             if len(ns)<2:continue
             self.context.append([self.nodes[n] for n in ns])
+            if tags.get('name'):self.named_lines.append((tags['name'],[self.nodes[n] for n in ns]))
             # Anonymous ways remain real directed roads, not straight-line connectors.
             name=norm(tags.get('name','')) or '__OSM_WAY_'+str(w['id'])
             self.way_roads[w['id']]=name
@@ -88,10 +90,29 @@ class RoadMap:
                 pairs=re.findall(r'(-?[\d.]+)\s+(-?[\d.]+)',d['geometry']);line=[[float(x),float(y)] for x,y in pairs]
                 if meters(line[0],self.nodes[a])>meters(line[-1],self.nodes[a]):line.reverse()
             self.context.append(line)
+            if names and names[0]:self.named_lines.append((str(names[0]),line))
             for name in names:
                 name=norm(name)
                 if name:
                     self.roads[name].update([a,b]);self.edges[a].append((b,float(d.get('length',meters(self.nodes[a],self.nodes[b]))),name,line))
+
+    def labels_within(self,xmin,xmax,ymin,ymax,spacing_m=250):
+        """Street-name labels for the map: the middle of a long straight piece of each named way in the box.
+
+        One label per name every spacing_m; the browser shows a label only when the road is long enough on
+        screen for its text, so more names appear as the map is zoomed in.
+        """
+        out=[]
+        for name,line in self.named_lines:
+            if max(p[0] for p in line)<xmin or min(p[0] for p in line)>xmax or max(p[1] for p in line)<ymin or min(p[1] for p in line)>ymax:continue
+            pieces=[(meters(a,b),a,b) for a,b in zip(line,line[1:]) if xmin<=(a[0]+b[0])/2<=xmax and ymin<=(a[1]+b[1])/2<=ymax]
+            if not pieces:continue
+            length,a,b=max(pieces,key=lambda x:x[0])
+            if length<15:continue
+            middle=[(a[0]+b[0])/2,(a[1]+b[1])/2]
+            if any(o['name']==name and meters(o['coordinates'],middle)<spacing_m for o in out):continue
+            out.append(dict(name=name,coordinates=middle,along=[a,b],length_m=round(length,1)))
+        return out
 
     def road(self,name):
         key=norm(name)
@@ -187,15 +208,15 @@ class RoadMap:
         return None
 
     def locate(self,stop,access_roads=(),approach_roads=()):
-        label=stop['name'];clean=re.sub(r'\([^)]*\)','',label).strip()
+        label=stop['name'];clean=re.sub(r'\s+EFF:\s*\S+.*$','',re.sub(r'\([^)]*\)','',label),flags=re.I).strip()  # "347 BAYVIEW (2) Eff: 6/24/2024"
         parts=re.split(r'\s+(?:@|AT|AND|&)\s+|\s*/\s*',clean,flags=re.I)
         if len(parts)==2:
             a,b=map(self.road,parts)
-            if not a or not b:return dict(status='unresolved',reason='road_not_in_local_map')
+            if not a or not b:return dict(status='unresolved',reason='road_not_in_local_map',roads=[p.strip() for p,r in zip(parts,(a,b)) if not r])
             points=sorted(self.roads[a]&self.roads[b]);clusters=[]
             for node in points:
                 if all(meters(self.nodes[node],self.nodes[old])>35 for old in clusters):clusters.append(node)
-            if not clusters:return dict(status='unresolved',reason='intersection_not_found')
+            if not clusters:return dict(status='unresolved',reason='intersection_not_found',roads=[p.strip() for p in parts])
             qualifier=stop.get('intersection_qualifier')
             candidates=[self.nodes[n] for n in clusters]
             if len(clusters)>1 and not qualifier:return dict(status='ambiguous',reason='multiple_intersections',candidates=candidates)
@@ -1110,8 +1131,9 @@ class RoadMap:
             pad_x=max(.025,(xmax-xmin)*.5);pad_y=max(.025,(ymax-ymin)*.5)
             xmin-=pad_x;xmax+=pad_x;ymin-=pad_y;ymax+=pad_y
             context=[line for line in self.context if max(p[0] for p in line)>=xmin and min(p[0] for p in line)<=xmax and max(p[1] for p in line)>=ymin and min(p[1] for p in line)<=ymax]
-        else:context=[]
-        run['map']=dict(status='candidate_not_approved',map_snapshots=self.snapshot_sources,comparison_thresholds=dict(match_m=30,high_m=100),segments=segments,context=context,located_stops=len(visible),total_stops=len(run['stops']),limitations=['Not all turn, bus-access or vehicle restrictions verified.','Unresolved segments are not connected by straight lines.'])
+            labels=self.labels_within(xmin,xmax,ymin,ymax)
+        else:context=[];labels=[]
+        run['map']=dict(status='candidate_not_approved',map_snapshots=self.snapshot_sources,comparison_thresholds=dict(match_m=30,high_m=100),segments=segments,context=context,labels=labels,located_stops=len(visible),total_stops=len(run['stops']),limitations=['Not all turn, bus-access or vehicle restrictions verified.','Unresolved segments are not connected by straight lines.'])
 
 
 def distance_rounding_m(raw):

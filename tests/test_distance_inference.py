@@ -190,6 +190,25 @@ class InferenceTests(unittest.TestCase):
         moves[0]['dist_m']=1
         self.assertIsNone(road.school_approach_prefix(1,moves))
 
+    def test_possessive_apostrophe_is_optional_in_stop_names(self):
+        road=self.make_map([self.node(1,-76.0,45.0),self.node(2,-75.999,45.0),self.node(3,-75.999,45.001),
+                            self.way(10,[1,2],"Shirley's Brook Drive"),self.way(11,[2,3],'Aberfoyle Road')])
+        for name in ('SHIRLEYS BROOK AT ABERFOYLE',"SHIRLEY'S BROOK AT ABERFOYLE",'SHIRLEY\u2019S BROOK AT ABERFOYLE'):
+            self.assertEqual(road.locate(dict(name=name))['status'],'intersection_candidate',name)
+        self.assertEqual(road.road("SHIRLEY'S BROOK DR"),road.road('SHIRLEYS BROOK DR'))
+        missing=road.locate(dict(name='SHIRLEYS BROOK AT NOWHERE'))
+        self.assertEqual((missing['reason'],missing['roads']),('road_not_in_local_map',['NOWHERE']))
+        from backend.location_library import match_key
+        self.assertEqual(match_key('SHIRLEYS BROOK AT ABERFOYLE'),match_key("SHIRLEY'S BROOK AT ABERFOYLE"))
+        self.assertEqual(match_key('347 BAYVIEW (2) Eff: 6/24/2024'),match_key('347 BAYVIEW (2)'))
+
+    def test_street_names_come_with_the_map(self):
+        road=self.make_map([self.node(1,-76.0,45.0),self.node(2,-75.999,45.0),self.node(3,-75.999,45.001),
+                            self.way(10,[1,2],"Shirley's Brook Drive"),self.way(11,[2,3],'Aberfoyle Road'),self.way(12,[1,3])])
+        labels=road.labels_within(-76.01,-75.99,44.99,45.01)
+        self.assertEqual(sorted(l['name'] for l in labels),['Aberfoyle Road',"Shirley's Brook Drive"])  # unnamed ways have none
+        self.assertEqual(road.labels_within(-75.0,-74.9,44.99,45.01),[])
+
     def junction_link_map(self,**link):
         # A divided road: TERRY FOX northbound 1-2-5, southbound 5-3. OLD SECOND leaves from 3 to the north-west.
         # The left turn from the northbound side is a ~9 m unnamed link 2-3 across the median, tagged as in
