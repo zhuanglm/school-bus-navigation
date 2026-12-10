@@ -46,7 +46,7 @@ def coord(value, where):
             isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in value):
         raise Refused(f'invalid_coordinate: {where}')
     lon, lat = value
-    if not -180 <= lon <= 180 or not -90 <= lat <= 90:
+    if not -180 <= lon < 180 or not -90 <= lat <= 90:
         raise Refused(f'invalid_coordinate: {where}')
     return [float(lon), float(lat)]
 
@@ -147,7 +147,12 @@ def track_of(stops, legs):
         where = f"stop {a['seq']} -> {b['seq']}"
         if leg['from_point_id'] != a['point_id'] or leg['to_point_id'] != b['point_id']:
             raise Refused(f'leg_order_mismatch: {where}')
-        raw = json.loads(leg['geometry_json'] or 'null') or []
+        try:
+            raw = json.loads(leg['geometry_json'] or 'null') or []
+        except (json.JSONDecodeError, TypeError):
+            raise Refused(f'invalid_leg_geometry: {where}') from None
+        if not isinstance(raw, list):
+            raise Refused(f'invalid_leg_geometry: {where}')
         points = []
         for p in raw:   # only adjacent repeats are merged; loops and revisits keep their order
             p = coord(p, where)
@@ -155,6 +160,9 @@ def track_of(stops, legs):
                 points.append(p)
         if len(points) < 2:
             raise Refused(f'missing_leg_geometry: {where}')
+        encoded = [coord(rounded(p), where) for p in points]
+        if len(set(tuple(p) for p in encoded)) < 2:
+            raise Refused(f'degenerate_rounded_geometry: {where}')
         if track:
             if metres(track[-1], points[0]) > JOIN_M or metres(rounded(track[-1]), rounded(points[0])) > JOIN_M:
                 raise Refused(f'disconnected_legs: at stop {a["seq"]}')
