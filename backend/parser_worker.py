@@ -122,24 +122,6 @@ def trial(path, yaml_text, configs=None):
                 result=result, trace=trace, compare=compare)
 
 
-def library_positions(authority, runs):
-    """Confirmed positions for this upload's stops, read from the app's database (None when unavailable)."""
-    url = os.environ.get('SCHOOL_NAV_DATABASE_URL')
-    if not url:
-        return {}
-    try:
-        from sqlalchemy import create_engine
-        from .location_library import preview_positions
-        engine = create_engine(url)
-        try:
-            with engine.connect() as conn:
-                return preview_positions(conn, authority, runs)
-        finally:
-            engine.dispose()
-    except Exception:
-        return None
-
-
 def main():
     # Limits apply to this child process only, never to Gunicorn or other apps.
     import resource
@@ -151,16 +133,23 @@ def main():
             print(json.dumps(trial(Path(sys.argv[1]), Path(sys.argv[3]).read_text(encoding='utf-8')),
                              ensure_ascii=False))
             return
-        result = parse_preview(Path(sys.argv[1]))
-        if result.get('runs'):
-            from .map_builder import add_maps
-            # --authority CODE: the app has checked the transport authority and company for this upload.
-            authority = sys.argv[3] if len(sys.argv) == 4 and sys.argv[2] == '--authority' else None
-            places = library_positions(authority, result['runs']) if authority else {}
-            if places is None:
-                result['library_error'] = 'library_unavailable'
+        if len(sys.argv) == 3 and sys.argv[1] == '--map':
+            # Second step of an upload: the parse result plus the positions the app looked up
+            # (route_pipeline.preview_positions), through the one locate-and-route pipeline.
+            job = json.loads(Path(sys.argv[2]).read_text(encoding='utf-8'))
+            result = job['result']
             try:
-                add_maps(result, library=places or {})
+                from .route_pipeline import build_maps
+                build_maps(result, job.get('positions') or {})
+            except Exception:
+                result['map_error'] = 'map_generation_failed'
+            print(json.dumps(result, ensure_ascii=False))
+            return
+        result = parse_preview(Path(sys.argv[1]))
+        if result.get('runs') and '--parse-only' not in sys.argv[2:]:
+            try:
+                from .route_pipeline import build_maps
+                build_maps(result)
             except Exception:
                 result['map_error'] = 'map_generation_failed'
     except Exception:

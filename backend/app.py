@@ -206,45 +206,70 @@ def create_app(config=None):
             env['SCHOOL_NAV_DATABASE_URL'] = app.config['DATABASE_URL']
         return env
 
+    def run_worker(args, timeout):
+        child = subprocess.run([sys.executable, '-m', 'backend.parser_worker', *args],
+                               cwd=ROOT, capture_output=True, env=worker_env(), timeout=timeout)
+        if child.returncode != 0 or len(child.stdout) > 8*1024*1024:
+            return None
+        return json.loads(child.stdout)
+
     def process(job_id, content, preferences, org):
         with lock:
             jobs[job_id]['status'] = 'parsing'
+            owner = jobs[job_id].get('owner')
         try:
             with tempfile.TemporaryDirectory(prefix='school-nav-upload-') as temp:
                 path = Path(temp)/'input.pdf'
                 path.write_bytes(content)
                 path.chmod(0o600)
-                # The authority and company were checked in upload(); the preview may read that authority's
-                # confirmed-location library, as a saved draft does.
-                child = subprocess.run([sys.executable, '-m', 'backend.parser_worker', str(path),
-                                        '--authority', org[0]['code']],
-                                       cwd=ROOT, capture_output=True, env=worker_env(),
-                                       timeout=app.config['PARSE_TIMEOUT'])
-                if child.returncode != 0 or len(child.stdout) > 8*1024*1024:
-                    result = dict(status='failed', error='parse_failed')
-                else:
-                    result = json.loads(child.stdout)
+                # Step 1: the PDF is parsed in an isolated process that never reads the database.
+                result = run_worker([str(path), '--parse-only'], app.config['PARSE_TIMEOUT']) \
+                    or dict(status='failed', error='parse_failed')
+                if result.get('status') != 'failed':
+                    authority, operator = org
+                    check = operator_check((result.get('header') or {}).get('operator'), operator)
+                    if check == 'mismatch':
+                        # Explicitly another company's route book: reject, keep no content.
+                        result = dict(status='failed', error='operator_mismatch')
+                    else:
+                        result['upload_context'] = dict(authority=authority, operator=dict(code=operator['code'], name=operator['name']),
+                                                        operator_check=check)
+                        # User choices are upload preferences, not PDF facts; each Run gets them as an editable default.
+                        result['upload_preferences'] = preferences
+                        for run in result.get('runs', []):
+                            run['vehicle'] = dict(body_group=preferences['vehicle_body_group'],
+                                                  wheelchair_accessible=preferences['wheelchair_accessible'],
+                                                  source='upload_default', pdf_body_group=None)
+                        result = map_preview(result, authority, operator, owner, Path(temp))
         except subprocess.TimeoutExpired:
             result = dict(status='failed', error='parse_timeout')
         except Exception:
             result = dict(status='failed', error='parse_failed')
-        if result.get('status') != 'failed':
-            authority, operator = org
-            check = operator_check((result.get('header') or {}).get('operator'), operator)
-            if check == 'mismatch':
-                # Explicitly another company's route book: reject, keep no content.
-                result = dict(status='failed', error='operator_mismatch')
-            else:
-                result['upload_context'] = dict(authority=authority, operator=dict(code=operator['code'], name=operator['name']),
-                                                operator_check=check)
-                # User choices are upload preferences, not PDF facts; each Run gets them as an editable default.
-                result['upload_preferences'] = preferences
-                for run in result.get('runs', []):
-                    run['vehicle'] = dict(body_group=preferences['vehicle_body_group'],
-                                          wheelchair_accessible=preferences['wheelchair_accessible'],
-                                          source='upload_default', pdf_body_group=None)
         with lock:
             jobs[job_id].update(status=result['status'], result=result)
+
+    def map_preview(result, authority, operator, owner, temp):
+        """Step 2, after the organisation check: positions from the database, then the shared route pipeline."""
+        if not result.get('runs'):
+            return result
+        positions, choices = {}, {}
+        if 'db' in app.extensions:
+            from .route_pipeline import preview_inputs
+            try:
+                positions, choices = preview_inputs(app.extensions['db'], owner, authority['code'], operator['code'], result)
+            except Exception:
+                result['positions_error'] = 'positions_unavailable'   # the map is still built from the route book
+        job = temp/'map-input.json'
+        job.write_text(json.dumps(dict(result=result, positions=positions), ensure_ascii=False), encoding='utf-8')
+        job.chmod(0o600)
+        mapped = run_worker(['--map', str(job)], app.config['PARSE_TIMEOUT'])
+        if mapped is None:
+            result['map_error'] = 'map_generation_failed'
+            return result
+        if choices:
+            from .route_pipeline import mark_library_choices
+            mark_library_choices(mapped, choices)
+        return mapped
 
     @app.post('/api/uploads')
     def upload():

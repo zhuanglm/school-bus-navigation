@@ -825,25 +825,27 @@ class LocationLibraryTest(RegressionCase, unittest.TestCase):
         self.assertEqual(self.library_review(at_distance(A, 5, 90), heading='SW')[:2],
                          ('NEEDS_REVIEW', 'library_direction_differs'))
 
+    def preview(self, run):
+        """An upload preview of run, exactly as the app builds it after the organisation check."""
+        from backend.route_pipeline import build_maps, mark_library_choices, preview_inputs
+        parsed = dict(header=dict(route='V99'), runs=[run])
+        positions, choices = preview_inputs(self.engine, 'tester', 'OSTA', 'VOYAGO', parsed)
+        build_maps(parsed, positions)
+        mark_library_choices(parsed, choices)
+        return positions
+
     def test_upload_preview_offers_the_library_position_first(self):
-        from backend.location_library import preview_positions
-        from backend.map_builder import add_maps
         self.save_named('SYN.940', ['ST ISABEL SCHOOL ACC', '1030 OLD CARP RD'], 'a')
         self.pin(0, A, 'c')                                  # confirmed on a saved Run: now in the library
         stops = [dict(seq=1, name='St Isabel School Access (65)', raw='St Isabel School Access (65)', students=[]),
                  dict(seq=2, name='9 OTHER ST', raw='9 OTHER ST', students=[])]
         run = dict(run='SYN.941', steps=[stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')],
                    stops=stops)
-        with self.engine.connect() as conn:
-            places = preview_positions(conn, 'OSTA', [run])
-            self.assertEqual(preview_positions(conn, 'NO-SUCH-AUTHORITY', [run]), {})
-        self.assertEqual(list(places), ['SYN.941'])
-        self.assertEqual(list(places['SYN.941']), [1])         # only the school has a library position
-        add_maps(dict(runs=[run]), library=places)
+        positions = self.preview(run)
+        self.assertEqual({k: list(v) for k, v in positions.items()}, {'SYN.941': [1]})   # only the school
         school = run['stops'][0]['map']
-        self.assertEqual(school['status'], 'library_candidate')
+        self.assertEqual((school['status'], school['source']), ('fixed_position', 'library'))
         self.assertEqual(school['coordinates'], A)
-        self.assertTrue(school['review_required'])
         self.assertIn('original_location', school)
         # The next stop cannot be located and the leg is not routed, but the library position stays shown.
         self.assertNotIn('coordinates', run['stops'][1]['map'])
@@ -858,14 +860,46 @@ class LocationLibraryTest(RegressionCase, unittest.TestCase):
         offered = [c for c in self.view()['run']['stops'][0]['candidates'] if c['library']]
         self.assertEqual([c['coordinates'] for c in offered], [A])
 
-    def test_preview_without_the_library_still_builds_the_map(self):
-        from unittest import mock
-        from backend.parser_worker import library_positions
-        with mock.patch.dict(os.environ, SCHOOL_NAV_DATABASE_URL='sqlite:////no-such-dir/none.db'):
-            self.assertIsNone(library_positions('OSTA', []))      # reported as library_unavailable, map still built
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop('SCHOOL_NAV_DATABASE_URL', None)
-            self.assertEqual(library_positions('OSTA', []), {})
+    def test_preview_and_recheck_place_stops_and_route_legs_the_same_way(self):
+        # Both stops confirmed on one Run; a second Run with the same stops is previewed, then saved and checked.
+        names = ['ST ISABEL SCHOOL ACC', '1030 OLD CARP RD']
+        self.save_named('SYN.960', names, 'a')
+        self.pin(0, A, 'c1')
+        self.pin(1, C, 'c2')
+        def fresh():
+            return dict(run='SYN.961', description='AM', checks=dict(ok=True),
+                        steps=[stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')],
+                        stops=[dict(seq=i + 1, name=n, raw=n, time='7:00 AM', students=[]) for i, n in enumerate(names)])
+        run = fresh()
+        self.preview(run)
+        preview_line = run['map']['segments'][0]['coordinates']
+        self.assertEqual([s['map']['coordinates'] for s in run['stops']], [A, C])
+        job = dict(owner='tester', sha256='f' * 64, size=1, result=dict(
+            upload_context=dict(authority=dict(code='OSTA'), operator=dict(code='VOYAGO')),
+            header=dict(route='V99'), runs=[run], generated=[], schema_version='test'))
+        self.version = save_run(self.engine, self.cipher, 'tester', 'f', 0, 'f', dict(body_group='BIG_YELLOW'),
+                                job)['version_id']
+        self.drain()
+        [segment] = self.segments()
+        self.assertEqual(json.loads(segment.geometry_json), preview_line)     # one pipeline, one result
+
+    def test_preview_keeps_the_confirmed_position_of_an_unchanged_stop(self):
+        names = ['ST ISABEL SCHOOL ACC', '1030 OLD CARP RD']
+        self.save_named('SYN.970', names, 'a')                  # the person's own draft is the baseline
+        self.pin(1, C, 'c2')
+        run = dict(run='SYN.970', description='AM', steps=[stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')],
+                   stops=[dict(seq=i + 1, name=n, raw=n, time='7:00 AM', students=[]) for i, n in enumerate(names)])
+        positions = self.preview(run)
+        self.assertEqual(positions['SYN.970'][2]['source'], 'carried')        # carried comes before the library
+        self.assertEqual(run['stops'][1]['map']['coordinates'], C)
+
+    def test_preview_without_the_organisation_in_the_database_still_builds_the_map(self):
+        from backend.route_pipeline import build_maps, preview_inputs
+        parsed = dict(header=dict(route='V99'), runs=[dict(run='SYN.980', steps=[stop(1, 1, ''), stop(2, 2, '')],
+                                                             stops=[dict(seq=1, name='X'), dict(seq=2, name='Y')])])
+        self.assertEqual(preview_inputs(self.engine, 'tester', 'NO-SUCH', 'VOYAGO', parsed), ({}, {}))
+        build_maps(parsed)
+        self.assertIn('map', parsed['runs'][0])
 
     def test_reopening_retires_the_entry(self):
         from backend.location_library import apply

@@ -49,6 +49,25 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(result['result']['upload_context']['authority']['code'],'OSTA')
         self.assertEqual(result['result']['upload_context']['operator_check'],'match')
 
+    def test_upload_preview_builds_maps_in_a_second_step_through_the_shared_pipeline(self):
+        import json,os,tempfile
+        from pathlib import Path
+        maps=tempfile.TemporaryDirectory();self.addCleanup(maps.cleanup)
+        nodes=[dict(type='node',id=1,lon=-75.7,lat=45.4),dict(type='node',id=2,lon=-75.699,lat=45.4)]
+        ways=[dict(type='way',id=10,nodes=[1,2],tags=dict(name='Unrelated Road',highway='residential'))]
+        Path(maps.name,'osm-roads.json').write_text(json.dumps(dict(elements=nodes+ways)))
+        calls=[]
+        real=__import__('subprocess').run
+        def spy(args,**kw):
+            calls.append([a for a in args if a.startswith('--')])
+            return real(args,**kw)
+        with patch.dict(os.environ,MAP_DATA_DIR=maps.name),patch('backend.app.subprocess.run',side_effect=spy):
+            result=self.wait(self.upload(self.client.get('/api/demo.pdf').data).get_json())
+        self.assertEqual(calls,[['--parse-only'],['--map']])   # isolated parse, then the shared route pipeline
+        self.assertNotIn('map_error',result['result'])
+        for run in result['result']['runs']:
+            self.assertIn('segments',run['map'])
+
     def test_vehicle_and_organization_are_validated_before_parsing(self):
         with patch('backend.app.subprocess.run') as worker:
             for fields,error in [({'vehicle_body_group':''},'vehicle_body_group_required'),

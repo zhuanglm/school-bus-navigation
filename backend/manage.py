@@ -134,13 +134,18 @@ def import_runs(engine, path, wanted, login=None, cipher=None):
     """
     import copy
     import hashlib
-    from .map_builder import add_maps
+    from .route_pipeline import build_maps, mark_library_choices, preview_inputs
     from .store import save_run
     raw = Path(path).read_bytes()
     result = json.loads(raw)
-    if not all('map' in r for r in result['runs'] if not r.get('error')):
-        add_maps(result)
     login = login or os.environ.get('UPLOAD_USER', 'raymond')
+    if not all('map' in r for r in result['runs'] if not r.get('error')):
+        # The same pipeline and the same positions (carried, library) as an upload preview.
+        context = result.get('upload_context') or {}
+        authority, operator = (context.get('authority') or {}).get('code'), (context.get('operator') or {}).get('code')
+        positions, choices = preview_inputs(engine, login, authority, operator, result) if authority and operator else ({}, {})
+        build_maps(result, positions)
+        mark_library_choices(result, choices)
     digest = hashlib.sha256(raw).hexdigest()
     job = dict(owner=login, sha256=digest, size=len(raw), result=result)
     labels = [r.get('run') for r in result['runs']]

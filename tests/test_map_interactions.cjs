@@ -133,7 +133,7 @@ const departureView=context.window.routeMap(departure,'en');
 assert(has(departureView,'outside the tolerance; the school position is a review candidate only'));
 assert(descendants(departureView).some(e=>e.attrs.class?.startsWith('stop-marker')));
 console.log('PASS: school back-inference keeps a candidate outside the tolerance and lists why each junction was not used');
-const library={stops:[{seq:1,name:'Example School ACC',students:[],map:{coordinates:[-76,45],status:'library_candidate',reason:'point_not_on_route_book_road',library:{confirmed_at:'2026-12-01 10:00:00'}}}],map:{located_stops:1,total_stops:1,context:[],segments:[]}};
+const library={stops:[{seq:1,name:'Example School ACC',students:[],map:{coordinates:[-76,45],status:'fixed_position',source:'library',reason:'point_not_on_route_book_road',confirmed_at:'2026-12-01 10:00:00'}}],map:{located_stops:1,total_stops:1,context:[],segments:[]}};
 const libraryView=context.window.routeMap(library,'zh'),libraryMarker=descendants(libraryView).find(e=>e.attrs.class?.startsWith('stop-marker'));
 assert(libraryMarker);libraryMarker.onclick();
 assert(has(libraryView,'位置库中人工确认过的位置（候选）'));

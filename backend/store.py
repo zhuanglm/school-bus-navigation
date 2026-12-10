@@ -346,6 +346,40 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
     return _receipt(conn, draft, run_row, 'CREATED')
 
 
+def preview_baseline(conn, actor_login, authority_operator_id, header, run):
+    """Read-only: the version a save of this Run would be compared with, if the person may read it.
+
+    Same trip identity and baseline order as _save_run_locked (in use, else approved and waiting, else the
+    person's own latest draft). Writes nothing; used by the upload preview (route_pipeline).
+    """
+    actor = conn.execute(select(users.c.id).where(users.c.login == actor_login, users.c.status == 'ACTIVE')).scalar()
+    year = conn.execute(select(school_years.c.id).where(school_years.c.status == 'ACTIVE')
+                        .order_by(school_years.c.code.desc())).first()
+    authority = conn.execute(select(authority_operators.c.authority_id)
+                             .where(authority_operators.c.id == authority_operator_id)).scalar()
+    if actor is None or year is None or authority is None:
+        return None
+    area = conn.execute(select(areas.c.id).where(areas.c.authority_id == authority, areas.c.is_unassigned.is_(True))).scalar()
+    trip = conn.execute(select(trips.c.id).filter_by(
+        authority_operator_id=authority_operator_id, school_year_id=year.id, area_id=area,
+        main_route=_normal((header or {}).get('route')) or 'UNKNOWN', full_run=_normal(run.get('run')),
+        shift=_shift(run))).scalar()
+    if trip is None:
+        return None
+    for where in ((trip_versions.c.lifecycle_state == 'ACTIVE',),
+                  (trip_versions.c.lifecycle_state == 'PENDING_EFFECTIVE',),
+                  (trip_versions.c.created_by == actor, trip_versions.c.content_state == 'DRAFT')):
+        baseline = conn.execute(select(trip_versions).where(trip_versions.c.trip_id == trip, *where)
+                                .order_by(trip_versions.c.version_no.desc())).first()
+        if baseline is not None:
+            try:
+                _readable(conn, actor, baseline.id)
+            except StoreError:
+                return None
+            return baseline
+    return None
+
+
 CARRIED = 'unchanged_from_active'
 
 
@@ -477,8 +511,9 @@ def _conflict(conn, version, object_type, object_id, kind, blocking=True, **deta
 
 def _write_point(conn, version, stop, stop_id, step_seq):
     location = stop.get('map') or {}
-    if location.get('status') == 'library_candidate':
-        # The library position is offered again on save (location_library.apply); keep the map's own result too.
+    if location.get('status') == 'fixed_position':
+        # A carried or library position is offered again on save (_carry_unchanged, location_library.apply)
+        # with its own evidence; the map's own result is kept as this Run's candidate.
         location = location.get('original_location') or {}
     point = new_id()
     conn.execute(version_points.insert().values(

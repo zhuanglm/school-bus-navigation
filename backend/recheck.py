@@ -5,12 +5,11 @@ outside any write transaction, then written back only if the draft revision is
 still the one the job was queued for; otherwise its result is discarded and a
 job for the current revision is queued. Confirmed positions are never moved.
 
-Checks reuse the validated route builder (map_builder.RoadMap.build) on the
-saved Run: the same road resolution, school-access aliases and bindings,
-arrival-heading and turn constraints, and anchor inference as the upload
-preview. The only difference is that a user-chosen position replaces the
-located one, attached to the same roads and marked so the builder never
-moves it. Distance and U-turn policy are compared on top of that result.
+Checks run the saved Run through route_pipeline.build_route, the same
+locate-and-route pipeline as the upload preview: the same road resolution,
+school-access aliases and bindings, arrival-heading and turn constraints,
+anchor inference and position order (chosen, carried, library, own
+candidate). A fixed position is attached to the same roads and never moved. Distance and U-turn policy are compared on top of that result.
 Turn-restriction relations and vehicle dimensions are not verified and are
 reported as an explicit open item.
 """
@@ -31,13 +30,13 @@ from .db.schema import (conflicts, trips, point_candidates, processing_jobs, tri
 from .review import queue_recheck
 from .location_library import is_library
 from .map_builder import distance_rounding_m
+from .route_pipeline import build_route, choose
 from .store import canonical_hash
 from prototype.road_geometry import meters
 
 ALGORITHM = 'recheck-9'  # 6: exception-only, 30 m; 7: confirmed ends record length differences only;
 #                          8: only without route issues; 9: per-point and per-segment input hashes
 STALE_RUNNING = timedelta(minutes=10)
-ATTACH_M = 50          # a stop further than this from its route-book road is not on that road
 # docs/REVIEW-UX-CORRECTIONS.md section 2: one business tolerance for map comparison.
 # |difference| <= 30 m (unrounded) is normal: no confirmation, no written basis.
 # Beyond it, or when no difference can be computed, a person handles it. Route
@@ -87,16 +86,18 @@ def run_input(conn, v):
                           .order_by(point_candidates.c.created_at, point_candidates.c.id)):
         cands.setdefault(c.point_id, []).append(c)
     # Without a human choice, a point with one current plan candidate is checked at that candidate.
+    sources = {}
     planned = {}
     for seq, p in by_seq.items():
         plan = plan_candidates(cands.get(p.id, []))
         if seq not in pinned and len(plan) == 1:
             planned[seq] = [plan[0].lon, plan[0].lat]
+            sources[seq] = 'carried' if is_carried(plan[0]) else 'library' if is_library(plan[0]) else 'candidate'
     trip_run = conn.execute(select(trips.c.full_run).where(trips.c.id == v.trip_id)).scalar()
     # Settled by a person: confirmed here, or carried unchanged from a version where a person confirmed it.
     confirmed = sorted(seq for seq, p in by_seq.items() if p.location_state == 'CONFIRMED' or (
         seq not in pinned and any(is_carried(c) for c in plan_candidates(cands.get(p.id, [])))))
-    return dict(run=dict(run=trip_run, stops=run_stops, steps=steps), pinned=pinned, planned=planned,
+    return dict(run=dict(run=trip_run, stops=run_stops, steps=steps), pinned=pinned, planned=planned, sources=sources,
                 points=by_seq, candidates=cands, confirmed=confirmed)
 
 
@@ -288,33 +289,6 @@ def reclassify_lengths(conn, v, point_id, now):
     return changed
 
 
-def _pin(roads, pinned):
-    """Route the validated builder through the user's positions without changing its own logic.
-
-    The builder's own locate() still runs first, so school-access aliases and
-    road bindings are created exactly as in the upload preview. A chosen
-    position then replaces the located one, attached to the same roads.
-    reference_status marks it as fixed so route-book comparison never moves it.
-    """
-    original = roads.locate
-
-    def locate(stop, access_roads=(), approach_roads=()):
-        found = original(stop, access_roads, approach_roads)
-        position = pinned.get(stop['seq'])
-        if position is None:
-            return found
-        options = [found.get('access_road'), *(roads.road(r) for r in access_roads), *approach_roads]
-        for road in dict.fromkeys(r for r in options if r):
-            hit = roads.attach(position, road, max_offset=ATTACH_M)
-            if hit:
-                return dict(status='user_selected_position', reference_status='user_selected', node=hit[0],
-                            coordinates=hit[1], road=road, offset_m=round(hit[2], 1), selected=position)
-        return dict(status='unresolved', reason='point_not_on_route_book_road', reference_status='user_selected',
-                    selected=position, roads=[r for r in options if r])
-    roads.locate = locate
-    return original
-
-
 def source_precision_m(raw):
     """Half of the last printed digit of a route-book distance. Source information only, never a tolerance."""
     if not re.match(r'[\d.]+\s*(km|m)$', (raw or '').strip()):
@@ -347,15 +321,13 @@ def check_run(roads, data, inputs):
     """Run the validated builder on the saved Run with the chosen positions, then read off each segment."""
     run = copy.deepcopy(data['run'])
     pinned = {**data['planned'], **data['pinned']}  # human choice first, else the single current candidate
-    _pin(roads, pinned)
-    try:
-        roads.build(run)
-    finally:
-        del roads.locate  # back to the class method
+    positions = choose(selected={seq: dict(coordinates=p) for seq, p in data['pinned'].items()},
+                       **{source: {seq: dict(coordinates=p) for seq, p in data['planned'].items()
+                                   if data.get('sources', {}).get(seq, 'candidate') == source}
+                          for source in ('carried', 'library', 'candidate')})
+    build_route(roads, run, positions)   # the same pipeline as the upload preview
     by_pair = {(s['from_stop'], s['to_stop']): s for s in run['map']['segments']}
     stops = {s['seq']: s for s in run['stops']}
-    for seq in pinned:  # the builder must never have moved a chosen position
-        assert stops[seq]['map'].get('reference_status') == 'user_selected', seq
     results = {}
     for sid, inp in inputs.items():
         found = [dict(kind='U_TURN', step_seq=m['step_seq'], acceptable=inp['u_turn'] != 'FORBID_PUBLIC_ROAD',
