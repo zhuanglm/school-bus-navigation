@@ -726,11 +726,10 @@ OSM 常把转弯画成两条有名道路之间几米长的无名路段（例如�
 
 #### 8.4.1 注册开关
 
-- 配置项 `SIGNUP_MODE`：`open`（试用期默认，任何人用三家之一登录后即可注册）、`invite`（只接受管理员生成的一次性邀请链接）、`domain`（只接受 `SIGNUP_ALLOWED_DOMAINS` 对应且可证明当前控制权的邮箱域名，验证要求见下文及 8.4.3）、`closed`（不再接受新用户）。改模式只影响新注册，已有账号照常登录；停用个别账号用账号状态 `DISABLED`。
+- 配置项 `SIGNUP_MODE`：`open`（试用期默认，任何人用三家之一登录后即可注册）、`invite`（只接受管理员生成的一次性邀请链接）、`closed`（不再接受新用户）。改模式只影响新注册，已有账号照常登录；停用个别账号用账号状态 `DISABLED`。
 - 注册和登录做基本频率限制（PRD 2.1）：同一 IP 每小时注册次数、每分钟登录回调次数设上限，具体阈值待定（PRD 15 第 5 项）。
-- 不把 `email_verified` 一概等同于当前邮箱控制权。Google 的 Gmail 或带匹配 `hd` 的 Workspace 身份可作为受信邮箱来源；第三方邮箱即使标为已验证，也不能据此自动关联账号或满足域名限定。Apple 已验证地址可作联系邮箱，中转邮箱不证明公司域名。
-- `open`／`invite` 下，提供方没有可用受信已验证邮箱（含 Microsoft）时，用户补充联系邮箱并完成本站一次性邮件验证后才完成注册；限时、一次性、限频的验证记录属于拟实现数据结构，不把 Microsoft 登录成功写成邮箱已验证。不需要先验证邮箱才能登录已有有效身份。
-- `domain` 下 Microsoft 邮箱后缀不满足准入条件，Apple 中转邮箱也不满足公司域名。显示明确原因及“联系管理员使用邀请方式注册”的说明，不能自动改模式或绕过域名限制；管理员可按既有注册模式安排邀请准入。注册开关只控制新建账号，已有身份仍可登录。
+- **试用期全部按个人用户处理**（产品负责人 2026-12-10 决定）：每个用户自己注册、上传自己的路书，不考虑工作邮箱、公司域名或租户。邮箱不用于身份识别、账号关联或任何授权，所以**不做本站邮箱验证，也不需要系统发邮件**：提供方给出的邮箱（可能为空、未验证或是 Apple 中转地址）只作为联系信息原样保存，标明来源和提供方给出的验证状态。用户能否用、能看什么，完全由登录身份、运输局／公司成员关系和行程权限决定。
+- 以后如需按公司域名限定注册、支持工作／学校账号或给用户发通知邮件，再另行设计（届时考虑 Microsoft 的 `xms_edov` 声明、Google 的 `hd`、本站邮件验证和发信服务）；不在本期范围。
 
 #### 8.4.2 注册流程和新用户默认看到的内容
 
@@ -744,9 +743,9 @@ OSM 常把转弯画成两条有名道路之间几米长的无名路段（例如�
 
 | | Google | Microsoft | Apple |
 | --- | --- | --- | --- |
-| 端点 | 标准 OIDC 发现文档 | `common` 端点，同时接受个人账号和工作／学校账号 | 标准 OIDC，回调为 `form_post` |
+| 端点 | 标准 OIDC 发现文档 | `consumers` 端点，只接受个人 Microsoft 账户（outlook.com、hotmail.com 等）；工作／学校账号不在本期范围 | 标准 OIDC，回调为 `form_post` |
 | 身份主键 | 经固定 Google issuer 校验的 `sub` | 本项目统一以校验后的 `issuer + sub` 持久识别；tid/oid 仅作受限附加信息，不混用两套主键。多租户 issuer 按 Microsoft 官方发现与租户规则校验，不无条件信任任意 tid | 经 Apple issuer 校验的 `sub` |
-| 邮箱 | `email` + `email_verified` | `email` 可能缺失或未经验证（工作账号可由租户管理员随意设置），**不能用于自动关联或域名白名单** | 可能是私密中转邮箱（`@privaterelay.appleid.com`）；`email_verified` 为真 |
+| 邮箱 | `email` + `email_verified`，只作联系信息 | `email` 可能缺失，只作联系信息 | 可能是私密中转邮箱（`@privaterelay.appleid.com`），只作联系信息 |
 | 姓名 | 每次都有 | 每次都有 | **只在第一次授权时**随回调表单的 `user` 字段给出，不在 ID Token 里；第一次就要保存，之后拿不到 |
 | 客户端密钥 | 固定密钥 | 固定密钥，最长 24 个月到期，需轮换 | 用 `.p8` 私钥按 ES256 签发的 JWT，有效期最长 6 个月；服务端每次按需生成短期 JWT，不手工轮换 |
 
@@ -770,7 +769,7 @@ OSM 常把转弯画成两条有名道路之间几米长的无名路段（例如�
 - 格式管理员从环境变量改为数据库角色；环境变量保留一个版本作兜底，之后删除。
 - 临时账号的密码登录仅供该管理员，由 `PASSWORD_LOGIN` 显式控制；Basic API 认证另由 `BASIC_AUTH_ENABLED` 控制，默认关闭，运维明确需要时才保留。两者都解析到该真实用户 ID，每次检查 ACTIVE、角色、权限和组织范围，账号停用或删除立即失效。普通用户请求以自身 ID 记录，绝不统一映射到临时账号。
 - 退出所有设备会撤销 OIDC 和临时密码登录建立的本站会话；静态 Basic 凭据没有可撤销的浏览器会话，界面和运维说明须明确：彻底撤销需同时关闭 Basic 或轮换其凭据，不宣称只退出会话已使 Basic 失效。环境变量格式管理员兜底也须检查目标账号状态，不能越过停用。
-- 迁移 0006：新增 `user_identities`、`oidc_login_states`、`user_sessions`、`signup_invites`；`users` 增加 `email_verified_at`、`deleted_at`。只加表和列，不重建现有表。实现 PR 中一并设计：Apple Token 的加密存储、一次性联系邮箱验证、登录事务浏览器绑定字段及位置库 authority_operator_id/索引和历史隔离回填；迁移号以届时实际序列为准。本节不执行迁移，也不宣称这些字段已经存在。
+- 迁移 0006：新增 `user_identities`、`oidc_login_states`、`user_sessions`、`signup_invites`；`users` 增加 `deleted_at`。只加表和列，不重建现有表。实现 PR 中一并设计：Apple Token 的加密存储、登录事务浏览器绑定字段及位置库 authority_operator_id/索引和历史隔离回填；迁移号以届时实际序列为准。本节不执行迁移，也不宣称这些字段已经存在。
 
 #### 8.4.6 会话、CSRF 与退出
 
@@ -788,8 +787,9 @@ OSM 常把转弯画成两条有名道路之间几米长的无名路段（例如�
 #### 8.4.8 产品负责人需要在各家控制台做的事
 
 - **Google（Google Cloud Console）：** 新建项目 → “API 和服务 → OAuth 同意屏幕”：用户类型“外部”，填应用名、支持邮箱、授权网域，范围只要 `openid`、`email`、`profile`，然后按当前 Google 控制台要求完成发布设置（基础范围不等于可以跳过品牌、网域或其他适用验证）→ “凭据 → 创建 OAuth 客户端 ID → Web 应用”，填上面的回调地址 → 把客户端 ID 和密钥交给部署。
-- **Microsoft（Microsoft Entra 管理中心）：** “应用注册 → 新注册”，支持的账户类型选“任何组织目录中的账户和个人 Microsoft 账户”，重定向 URI 选 Web 并填回调地址 → “证书和密码 → 新客户端密码”，记下到期日 → API 权限保留 `openid`、`email`、`profile`。部分公司租户禁止员工同意未验证发布者的应用，员工会看到“需要管理员批准”；需要时完成发布者验证（要有 Microsoft 合作伙伴账号）。
-- **Apple（Apple Developer，需付费开发者会员）：** “Identifiers”新建 App ID 并勾选 Sign in with Apple → 新建 Services ID（就是客户端 ID），在其 Sign in with Apple 配置里填域名和回调地址 → “Keys”新建一个启用 Sign in with Apple 的私钥，下载 .p8（只能下载一次），记下 Key ID 和 Team ID → 交给部署。以后如需给中转邮箱发邮件，要在“Sign in with Apple for Email Communication”登记发件域名。
+- **Microsoft（Microsoft Entra 管理中心）：** “应用注册 → 新注册”，支持的账户类型选“仅个人 Microsoft 帐户”，重定向 URI 选 Web 并填回调地址 → “证书和密码 → 新客户端密码”，记下到期日 → API 权限保留 `openid`、`email`、`profile`。只用个人账户不涉及租户管理员同意和发布者验证。
+- **Apple（可选，产品负责人 2026-12-10 决定）：** Apple 不是必需的。如果 Apple 不接受现有域名或带端口的回调地址，首发只上 Google 和 Microsoft；Apple 的配置项留空时登录页不显示它，以后补齐配置即可开启，代码和数据结构不变。
+- **Apple 控制台步骤（Apple Developer，需付费开发者会员）：** “Identifiers”新建 App ID 并勾选 Sign in with Apple → 新建 Services ID（就是客户端 ID），在其 Sign in with Apple 配置里填域名和回调地址 → “Keys”新建一个启用 Sign in with Apple 的私钥，下载 .p8（只能下载一次），记下 Key ID 和 Team ID → 交给部署。以后如需给中转邮箱发邮件，要在“Sign in with Apple for Email Communication”登记发件域名。
 
 开放注册前必须上线可公开访问的隐私说明和账号删除说明，写明采集范围、学生资料用途、访问规则、保留/备份、删除及联系渠道；准备服务条款页面并核对各家控制台当时要求。相关链接不是可省略的待定项。凭据交付通过服务器私有配置，不在聊天或公开仓库粘贴密钥。
 
@@ -809,21 +809,21 @@ OSM 常把转弯画成两条有名道路之间几米长的无名路段（例如�
 
 - 自动测试用本地模拟提供方（测试内生成 RSA／EC 密钥、发现文档/JWKS、ID Token），不依赖外网。覆盖签名、issuer、audience、nonce、时效、算法、登录事务一次性消费及 JWKS 变化；三家主键一致使用已校验 provider/issuer/sub。
 - 覆盖跨浏览器/缺少短期绑定凭证、过期或重放 state、关联/登录用途串用、目标用户改变、并发回调；Apple form_post 首次姓名和之后缺失姓名；同邮箱不自动合并、身份已占用拒绝、解除最后身份拒绝。
-- 覆盖四种注册模式及注册中途切换、一次性邀请、Microsoft/Apple 中转邮箱的 domain 拒绝说明、联系邮箱补验、默认角色显式赋予及上传能力独立收回。
+- 覆盖三种注册模式及注册中途切换、一次性邀请、邮箱为空或为 Apple 中转地址时照常注册、默认角色显式赋予及上传能力独立收回。
 - 覆盖用户隔离：不同用户草稿不可见、持对应 PDF 才取得 Run 权限、上传改组织参数不能越界、换公司后旧会话失去原组织访问、不同运输局或公司位置库候选不互通；来源不明的历史库条目隔离，不能浏览全库/读取候选来源版本详情。
 - 覆盖临时管理员密码/Basic 开关、两条路径的禁用检查、退出所有设备与 Basic 凭据区别、角色兜底不能复活停用账号、Apple 加密凭据的撤销成功/失败/缺失/超时清理、删除后不能恢复旧权限。
 - 浏览器测试改为模拟 OIDC 登录，并保留临时管理员登录专项测试。普通 CSRF 与 Apple 回调特例分别测试，不降低其他写接口的 Origin 检查。
-- **真实验收另外执行，模拟通过不能代替：** 在实际 HTTPS 域名/端口验证 Google、Microsoft 个人与工作账号、Apple 的完整往返；iPhone Safari 与 Android Chrome 验证 Apple 跨站 POST、浏览器绑定、取消/拒绝授权、域名限制提示和会话恢复。工作租户禁止员工授权时提供可理解的管理员批准提示。配置不足的提供方不显示；尚未实际验证的提供方不能标成已支持。
+- **真实验收另外执行，模拟通过不能代替：** 在实际 HTTPS 域名/端口验证 Google、Microsoft 个人账户、Apple 的完整往返；iPhone Safari 与 Android Chrome 验证 Apple 跨站 POST、浏览器绑定、取消/拒绝授权和会话恢复。配置不足的提供方不显示；尚未实际验证的提供方不能标成已支持。
 - 位置库新边界/迁移验证、隐私与删除说明上线、角色/组织/会话隔离检查完成前，不将 SIGNUP_MODE 切为对外 open。
 
 #### 8.4.12 已确认与仍待确定
 
-已确认：注册必须选运输局及公司；位置库按**运输局＋公司**共享（5.3.1）；只因同公司不能看其他 Run 或学生；账号不按邮箱自动关联；普通用户不使用本站密码，临时管理员受限保留；开放注册前提供隐私与删除说明。
+已确认：Apple 为可选提供方，验证不通过就先不上；注册必须选运输局及公司；位置库按**运输局＋公司**共享（5.3.1）；只因同公司不能看其他 Run 或学生；账号不按邮箱自动关联；试用期全部按个人用户处理，不做本站邮箱验证，不发邮件；Microsoft 只接受个人账户；普通用户不使用本站密码，临时管理员受限保留；开放注册前提供隐私与删除说明。
 
 仍待确定：
 1. 注册、登录与上传限频的具体阈值（须在开放注册前配置并测试）。
 2. 删除账号后共享版本、位置库及必要审计的业务保留期限；备份仍按默认 7 天、最多 14 天，不延长成六个月。
-3. Microsoft 工作账号发布者验证的实施时机；由实际目标租户验收决定，不能承诺所有工作账号均无需租户管理员同意。
+3. （以后）是否支持工作／学校账号和按公司域名限定注册；本期不做。
 
 参考：[Google 邮箱权威性](https://developers.google.com/identity/gsi/web/reference/html-reference)、[Google OIDC](https://developers.google.com/identity/openid-connect/openid-connect)、[Microsoft ID Token claims](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference)、[Apple 删除及 Token 撤销](https://developer.apple.com/documentation/technotes/tn3194-handling-account-deletions-and-revoking-tokens-for-sign-in-with-apple)。
 
