@@ -164,7 +164,7 @@ BusPlanner “Run Directions Report” 与 Voyago 的主要差异（来自一份
 | Route 和 Run 在同一行 | `run.start` 一条正则同时取 route 和 run |
 | 有 “Comment 1” 之类的备注行，之前被当成行驶动作 | 加一条 `kind: comment` 规则，挂到前一个站点，不进入行驶步骤 |
 | Run 的 Schools 行没有学校代码，学生行不以 `ABC:` 开头 | `student` 规则改用该格式自己的特征（例如固定列位置加年级词表） |
-| 年级出现 KG | `vocab.grades: {KG: K}` |
+| 年级出现 KG（产品负责人确认：KG 就是 SK） | `vocab.grades: {KG: SK}` |
 
 虚构示意：
 
@@ -185,7 +185,7 @@ rows:
     attach_to: previous_stop
   # …其余规则按样本写
 vocab:
-  grades: {KG: K, JK: JK, SK: SK}
+  grades: {KG: SK, JK: JK, SK: SK}   # KG 就是 SK
 ```
 
 ### 2.6 配置的存放、版本和启用

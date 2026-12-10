@@ -2,7 +2,7 @@
 
 PRD 11: until authorisation, no student name, note or per-student row leaves the
 server. Each stop shows only the number of students and how many of them must
-be met at the bus, by grade (JK, SK; any other grade is counted, not named).
+be met at the bus, by grade (JK, SK, with KG counted as SK; any other grade is counted, not named).
 The full records stay stored (encrypted) for when display is authorised.
 """
 import copy
@@ -11,8 +11,13 @@ MET_AT_BUS = ('*', 'met_at_bus', 'curbside')
 PATROL = ('^', 'bus_patroller', 'patrol')
 
 
+# Other route-book spellings of the same grade. Some formats write SK as KG.
+GRADE_ALIASES = {'KG': 'SK'}
+
+
 def grade_group(grade):
     g = (grade or '').strip().upper()
+    g = GRADE_ALIASES.get(g, g)
     return g if g in ('JK', 'SK') else 'OTHER'
 
 
