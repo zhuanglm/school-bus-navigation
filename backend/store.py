@@ -215,7 +215,7 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
     # Restore: the same upload Run already has this actor's open draft.
     if run_row.workspace_version_id:
         draft = conn.execute(select(trip_versions).where(trip_versions.c.id == run_row.workspace_version_id)).first()
-        if draft and draft.created_by == actor and draft.content_state == 'DRAFT':
+        if draft and draft.created_by == actor and draft.content_state == 'DRAFT' and draft.archived_at is None:
             return _receipt(conn, draft, run_row, 'RESTORED')
     if run is None:  # the Run itself was never stored: it lives only in the live upload job
         raise StoreError('expired', 410)
@@ -243,7 +243,7 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
     # than creating a second draft that would ignore saved calibration.
     same = conn.execute(select(trip_versions).where(
         trip_versions.c.trip_id == trip_id, trip_versions.c.source_semantic_hash == source_hash,
-        trip_versions.c.created_by == actor, trip_versions.c.content_state == 'DRAFT')).first()
+        trip_versions.c.created_by == actor, *open_draft())).first()
     _grant(conn, actor, trip_id, year.id, run_row.id, run)
     if same:
         conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
@@ -275,7 +275,7 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
     if baseline is None:
         baseline, kind = conn.execute(select(trip_versions).where(
             trip_versions.c.trip_id == trip_id, trip_versions.c.created_by == actor,
-            trip_versions.c.content_state == 'DRAFT').order_by(trip_versions.c.version_no.desc())).first(), 'OWN_DRAFT'
+            *open_draft()).order_by(trip_versions.c.version_no.desc())).first(), 'OWN_DRAFT'
     pairs = []
     if decision is not None and seen != (baseline.id if baseline is not None else None):
         # The baseline changed after the differences were shown (someone published, or the draft went away):
@@ -333,6 +333,7 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
                                                                            run_row.default_wheelchair)
         else 'user_confirmed_per_run', created_by=actor, created_at=now, saved_by=actor, saved_at=now))
     _write_content(conn, cipher, version, authority, run, parsed)
+    _archive_replaced(conn, actor, trip_id, version, operation)
     if pairs:
         _carry_unchanged(conn, version, baseline, pairs)
     from .location_library import apply as offer_library  # library first: shown before map and inference
@@ -368,7 +369,7 @@ def preview_baseline(conn, actor_login, authority_operator_id, header, run):
         return None
     for where in ((trip_versions.c.lifecycle_state == 'ACTIVE',),
                   (trip_versions.c.lifecycle_state == 'PENDING_EFFECTIVE',),
-                  (trip_versions.c.created_by == actor, trip_versions.c.content_state == 'DRAFT')):
+                  (trip_versions.c.created_by == actor, *open_draft())):
         baseline = conn.execute(select(trip_versions).where(trip_versions.c.trip_id == trip, *where)
                                 .order_by(trip_versions.c.version_no.desc())).first()
         if baseline is not None:
@@ -624,8 +625,7 @@ def library(engine, actor_login):
         actor = user_id(conn, actor_login)
         granted = select(trip_grants.c.trip_id).where(trip_grants.c.user_id == actor,
                                                       trip_grants.c.revoked_at.is_(None))
-        own = select(trip_versions.c.trip_id).where(trip_versions.c.created_by == actor,
-                                                    trip_versions.c.content_state == 'DRAFT')
+        own = select(trip_versions.c.trip_id).where(trip_versions.c.created_by == actor, *open_draft())
         trip_rows = conn.execute(select(trips, transport_authorities.c.code.label('authority'),
                                         operators.c.code.label('operator'), school_years.c.code.label('school_year'))
                                  .join(authority_operators, authority_operators.c.id == trips.c.authority_operator_id)
@@ -640,17 +640,20 @@ def library(engine, actor_login):
                 or_(trip_versions.c.content_state == 'FROZEN',
                     and_(trip_versions.c.created_by == actor, trip_versions.c.content_state == 'DRAFT')))
                 .order_by(trip_versions.c.version_no)).all()
-            if not versions:
-                continue
+            if not any(v.content_state == 'FROZEN' or v.archived_at is None for v in versions):
+                continue   # only replaced drafts left: nothing to review or use
             school_codes = sorted({r.code for r in conn.execute(
                 select(schools.c.code).join(version_schools, version_schools.c.school_id == schools.c.id)
                 .where(version_schools.c.version_id.in_([v.id for v in versions])))})
             card = dict(trip_id=t.id, run=t.full_run, main_route=t.main_route, shift=t.shift, authority=t.authority,
                         operator=t.operator, school_year=t.school_year, schools=school_codes,
-                        active=None, pending=[], drafts=[])
+                        active=None, pending=[], drafts=[], archived=[])
             for v in versions:
                 summary = _version_summary(conn, v)
-                if v.content_state == 'DRAFT':
+                if v.content_state == 'DRAFT' and v.archived_at is not None:
+                    card['archived'].append(dict(summary, archived_at=v.archived_at,
+                                                 replaced_by_version_id=v.replaced_by_version_id))  # history only
+                elif v.content_state == 'DRAFT':
                     card['drafts'].append(summary)
                 elif v.lifecycle_state == 'ACTIVE':
                     card['active'] = summary
@@ -691,6 +694,27 @@ def _library_evidence(c):
     e = json.loads(c.evidence_json or '{}')
     return dict(confirmed_at=e.get('confirmed_at'), approach_dir=e.get('approach_dir'),
                 same_direction=e.get('same_direction'))
+
+
+def open_draft():
+    """Where-clause parts of a draft still in review (not replaced by a newer upload)."""
+    return (trip_versions.c.content_state == 'DRAFT', trip_versions.c.archived_at.is_(None))
+
+
+def _archive_replaced(conn, actor, trip_id, version, operation=None):
+    """A new draft from an upload replaces this person's other open drafts of the same trip.
+
+    They leave review and are kept as history (archived_at, replaced_by_version_id); nothing is deleted.
+    A version in use or approved and waiting stays as it is until the new draft is approved (approval.py).
+    """
+    now = utcnow()
+    for old in conn.execute(select(trip_versions.c.id).where(
+            trip_versions.c.trip_id == trip_id, trip_versions.c.created_by == actor,
+            trip_versions.c.id != version, *open_draft())).all():
+        conn.execute(trip_versions.update().where(trip_versions.c.id == old.id)
+                     .values(archived_at=now, replaced_by_version_id=version))
+        _audit(conn, actor, 'DRAFT_ARCHIVED', 'trip_version', old.id, old.id, operation, replaced_by=version)
+    return now
 
 
 def _point_review(p, v, current_hash):
@@ -812,7 +836,8 @@ def version_view(engine, actor_login, version_id):
                                acceptable=c.kind in ACCEPTABLE_KINDS and detail.get('acceptable') is not False))
         located = sum(1 for s in out_stops if s['map'].get('coordinates'))
         return dict(version=dict(_version_summary(conn, v), trip_id=v.trip_id, run=trip.full_run,
-                                 main_route=trip.main_route, shift=trip.shift, editable=v.content_state == 'DRAFT'),
+                                 main_route=trip.main_route, shift=trip.shift, editable=v.content_state == 'DRAFT' and v.archived_at is None, archived_at=v.archived_at,
+                                 replaced_by_version_id=v.replaced_by_version_id),
                     header=dict(route=head.get('route'), operator=head.get('operator_raw'),
                                 vehicle=head.get('vehicle_raw'), capacity=head.get('capacity_raw')),
                     run=dict(run=trip.full_run, description=head.get('description'), frequency=head.get('frequency'),
@@ -892,6 +917,8 @@ def update_vehicle(engine, actor_login, version_id, expected_revision, idem_key,
             return done
         if v.content_state != 'DRAFT' or v.created_by != actor:
             raise StoreError('version_frozen', 409)
+        if v.archived_at is not None:
+            raise StoreError('version_archived', 409)
         if v.draft_revision != expected_revision:
             raise StoreError('revision_conflict', 412, draft_revision=v.draft_revision)
         revision = v.draft_revision + 1

@@ -240,6 +240,8 @@ trip_versions = Table(
     fk('approved_by', 'users.id', nullable=True), ts('approved_at', nullable=True),
     fk('activated_by', 'users.id', nullable=True), ts('activated_at', nullable=True),
     Column('retention_expire_at', Text),
+    # A draft replaced by a newer upload of the same trip leaves review: kept as history, never edited again.
+    ts('archived_at', nullable=True), Column('replaced_by_version_id', Text),
     UniqueConstraint('trip_id', 'version_no'),
     enum_check('content_state', CONTENT_STATES), enum_check('lifecycle_state', LIFECYCLE_STATES),
     enum_check('body_group_confirmed', BODY_GROUPS),

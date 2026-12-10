@@ -1112,6 +1112,54 @@ class RouteUpdateTest(RegressionCase, unittest.TestCase):
         kept = self.upload('job-3', 'c2', decision='KEEP')
         self.assertEqual((kept['outcome'], kept['version_id']), ('KEPT', made['version_id']))
 
+    def test_replacing_a_draft_moves_the_old_one_to_history(self):
+        from backend.store import library
+        first = self.upload('job-2', 'b', time2='7:06 AM', decision='UPDATE')       # draft 1 for the route in use
+        second = self.upload('job-3', 'c', time2='7:07 AM', decision='UPDATE')      # replaces it
+        self.assertEqual(second['outcome'], 'CREATED')
+        old = next(v for v in self.versions() if v.id == first['version_id'])
+        self.assertIsNotNone(old.archived_at)
+        self.assertEqual(old.replaced_by_version_id, second['version_id'])
+        [card] = [c for c in library(self.engine, 'tester') if c['run'] == 'SYN.950']
+        self.assertEqual([d['version_id'] for d in card['drafts']], [second['version_id']])   # only one to review
+        self.assertEqual([a['version_id'] for a in card['archived']], [first['version_id']])  # kept as history
+        self.assertEqual(card['active']['version_id'], self.active)                          # still in use
+        # History is read-only: no decisions, no approval, no checks.
+        self.version = first['version_id']
+        view = self.view()
+        self.assertFalse(view['version']['editable'])
+        self.assertIsNotNone(view['version']['archived_at'])
+        with self.assertRaises(StoreError) as refused:
+            decide_point(self.engine, 'tester', self.version, view['run']['stops'][0]['point_id'],
+                         view['version']['draft_revision'], 'x', dict(action='REOPEN'))
+        self.assertEqual(refused.exception.code, 'version_archived')
+        with self.assertRaises(StoreError) as refused:
+            approve(self.engine, 'tester', self.version, view['version']['draft_revision'], 'x2', {})
+        self.assertEqual(refused.exception.code, 'version_archived')
+        # Approving the new draft replaces the version in use; the archived draft stays history.
+        self.version = second['version_id']
+        self.drain()
+        approve(self.engine, 'tester', self.version, self.revision(), 'go3', dict(expected_active_version_id=self.active))
+        states = {v.id: (v.lifecycle_state, v.archived_at is not None) for v in self.versions()}
+        self.assertEqual(states[self.active], ('SUPERSEDED', False))
+        self.assertEqual(states[second['version_id']], ('ACTIVE', False))
+        self.assertEqual(states[first['version_id']], ('DRAFT', True))
+
+    def test_cleanup_archives_drafts_left_in_review_before_the_fix(self):
+        from backend.manage import archive_replaced_drafts
+        first = self.upload('job-2', 'b', time2='7:06 AM', decision='UPDATE')
+        second = self.upload('job-3', 'c', time2='7:07 AM', decision='UPDATE')
+        with write_tx(self.engine) as conn:   # the state the bug left behind: both drafts in review
+            conn.execute(trip_versions.update().where(trip_versions.c.id == first['version_id'])
+                         .values(archived_at=None, replaced_by_version_id=None))
+        listed = archive_replaced_drafts(self.engine)
+        self.assertEqual(listed, dict(applied=False, drafts=[dict(run='SYN.950', archived_version_no=2, kept_version_no=3)]))
+        self.assertIsNone(next(v for v in self.versions() if v.id == first['version_id']).archived_at)   # list only
+        archive_replaced_drafts(self.engine, apply=True)
+        old = next(v for v in self.versions() if v.id == first['version_id'])
+        self.assertEqual(old.replaced_by_version_id, second['version_id'])
+        self.assertEqual(archive_replaced_drafts(self.engine, apply=True)['drafts'], [])             # safe to rerun
+
     def test_keep_leaves_the_version_in_use_untouched(self):
         self.upload('job-2', 'b', time2='7:09 AM')
         kept = self.upload('job-2', 'b2', time2='7:09 AM', decision='KEEP')

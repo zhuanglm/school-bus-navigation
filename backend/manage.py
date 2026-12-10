@@ -10,6 +10,7 @@
   recheck-worker   run queued route rechecks until stopped (MAP_DATA_DIR = local road snapshot)
   recheck-once     run queued route rechecks once and exit
   recheck-drafts   queue a recheck for every open draft (after a rule or map change)
+  archive-replaced-drafts [--apply]   list (or archive) older drafts left in review next to a newer one
   build-location-library  fill the library from every position a person confirmed, offer it on open
                    drafts as candidates (never confirmed automatically) and queue their rechecks
   import-runs FILE [RUN ...]   save Runs from a structured parse-result JSON (no PDF) as drafts
@@ -99,7 +100,7 @@ def queue_all_drafts(engine):
     from .review import queue_recheck
     with write_tx(engine) as conn:
         drafts = conn.execute(select(trip_versions.c.id, trip_versions.c.created_by, trip_versions.c.draft_revision)
-                              .where(trip_versions.c.content_state == 'DRAFT')).all()
+                              .where(trip_versions.c.content_state == 'DRAFT', trip_versions.c.archived_at.is_(None))).all()
         for v in drafts:
             queue_recheck(conn, v.created_by, v.id, v.draft_revision, 'rules_changed')
     return len(drafts)
@@ -116,7 +117,7 @@ def build_location_library(engine):
         added = build(conn)
         offered = 0
         for v in conn.execute(select(trip_versions.c.id, trip_versions.c.created_by, trip_versions.c.draft_revision)
-                              .where(trip_versions.c.content_state == 'DRAFT')).all():
+                              .where(trip_versions.c.content_state == 'DRAFT', trip_versions.c.archived_at.is_(None))).all():
             touched = apply(conn, v.id)
             if touched:
                 offered += len(touched)
@@ -159,6 +160,42 @@ def import_runs(engine, path, wanted, login=None, cipher=None):
                                 wheelchair_accessible=prefs.get('wheelchair_accessible')), copy.deepcopy(job))
         out.append(dict(run=labels[index], version_id=receipt['version_id'], outcome=receipt['outcome']))
     return out
+
+
+def archive_replaced_drafts(engine, apply=False):
+    """Drafts stuck in review next to a newer draft of the same trip and person (before 2026-12-10).
+
+    For each trip and person with more than one open draft, the newest (highest version number) stays in
+    review and the others are archived as replaced by it, exactly as a new upload now does. Lists only,
+    unless apply is true. Nothing is deleted; frozen versions are never touched.
+    """
+    from sqlalchemy import select
+    from .db import write_tx
+    from .db.schema import trip_versions, trips
+    from .store import _audit, open_draft
+    from .db import utcnow
+    out = []
+    with write_tx(engine) as conn:
+        rows = conn.execute(select(trip_versions.c.id, trip_versions.c.trip_id, trip_versions.c.created_by,
+                                   trip_versions.c.version_no, trips.c.full_run)
+                            .join(trips, trips.c.id == trip_versions.c.trip_id).where(*open_draft())
+                            .order_by(trip_versions.c.version_no)).all()
+        groups = {}
+        for r in rows:
+            groups.setdefault((r.trip_id, r.created_by), []).append(r)
+        now = utcnow()
+        for drafts in groups.values():
+            if len(drafts) < 2:
+                continue
+            keep = drafts[-1]
+            for old in drafts[:-1]:
+                out.append(dict(run=old.full_run, archived_version_no=old.version_no, kept_version_no=keep.version_no))
+                if apply:
+                    conn.execute(trip_versions.update().where(trip_versions.c.id == old.id)
+                                 .values(archived_at=now, replaced_by_version_id=keep.id))
+                    _audit(conn, old.created_by, 'DRAFT_ARCHIVED', 'trip_version', old.id, old.id, None,
+                           replaced_by=keep.id, cleanup=True)
+    return dict(applied=apply, drafts=out)
 
 
 def main(argv=None):
@@ -214,6 +251,9 @@ def main(argv=None):
         return 0
     if cmd == 'build-location-library':
         print(json.dumps(build_location_library(engine)))
+        return 0
+    if cmd == 'archive-replaced-drafts':
+        print(json.dumps(archive_replaced_drafts(engine, apply='--apply' in args), ensure_ascii=False))
         return 0
     if cmd == 'recheck-drafts':
         print(json.dumps(dict(queued=queue_all_drafts(engine))))

@@ -108,6 +108,8 @@ def _own_draft(conn, actor, version_id):
     v = _readable(conn, actor, version_id)
     if v.content_state != 'DRAFT' or v.created_by != actor:
         raise StoreError('version_frozen', 409)
+    if v.archived_at is not None:
+        raise StoreError('version_archived', 409)   # replaced by a newer upload: history only
     return v
 
 

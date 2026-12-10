@@ -409,7 +409,8 @@ def _claim(engine, now=None):
 
 def _current(conn, job):
     v = conn.execute(select(trip_versions).where(trip_versions.c.id == job.version_id)).first()
-    return v if v and v.content_state == 'DRAFT' and v.draft_revision == job.input_revision else None
+    return v if v and v.content_state == 'DRAFT' and v.archived_at is None \
+        and v.draft_revision == job.input_revision else None
 
 
 def _points_of(job):
@@ -421,7 +422,7 @@ def _supersede(conn, job):
     conn.execute(processing_jobs.update().where(processing_jobs.c.id == job.id).values(
         state='SUPERSEDED', finished_at=utcnow()))
     v = conn.execute(select(trip_versions).where(trip_versions.c.id == job.version_id)).first()
-    if v is None or v.content_state != 'DRAFT':
+    if v is None or v.content_state != 'DRAFT' or v.archived_at is not None:
         return
     newer = conn.execute(select(processing_jobs).where(
         processing_jobs.c.kind == 'ROUTE_RECHECK', processing_jobs.c.version_id == v.id,

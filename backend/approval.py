@@ -103,7 +103,8 @@ def approval_status(engine, actor_login, version_id):
                    lifecycle_state=v.lifecycle_state, effective_from=v.effective_from,
                    active_version_id=_active(conn, v.trip_id), base_version_id=v.base_version_id,
                    today=today.isoformat(), timezone=tz)
-        if v.content_state == 'DRAFT' and v.created_by == actor:
+        out['archived_at'] = v.archived_at
+        if v.content_state == 'DRAFT' and v.created_by == actor and v.archived_at is None:
             out['required_effective_from'] = effective_dates(conn, v)[0]
             out['items'] = gate(conn, actor, v)
             out['ready'] = all(i['ok'] for i in out['items'])
@@ -194,6 +195,8 @@ def approve(engine, actor_login, version_id, expected_revision, idem_key, body, 
         v = _readable(conn, actor, version_id)
         if v.content_state != 'DRAFT' or v.created_by != actor:
             raise StoreError('version_frozen', 409)
+        if v.archived_at is not None:
+            raise StoreError('version_archived', 409)
         if v.draft_revision != expected_revision:
             raise StoreError('revision_conflict', 412, draft_revision=v.draft_revision)
         active = _active(conn, v.trip_id)
@@ -291,7 +294,8 @@ def create_revision(engine, cipher, actor_login, version_id, idem_key):
             raise StoreError('not_frozen', 409)
         existing = conn.execute(select(trip_versions.c.id, trip_versions.c.draft_revision).where(
             trip_versions.c.base_version_id == src.id, trip_versions.c.created_by == actor,
-            trip_versions.c.content_state == 'DRAFT').order_by(trip_versions.c.created_at.desc())).first()
+            trip_versions.c.content_state == 'DRAFT', trip_versions.c.archived_at.is_(None))
+            .order_by(trip_versions.c.created_at.desc())).first()
         if existing:
             receipt = dict(version_id=existing.id, outcome='RESTORED', draft_revision=existing.draft_revision,
                            base_version_id=src.id)

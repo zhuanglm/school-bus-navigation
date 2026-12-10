@@ -147,8 +147,8 @@ def apply(conn, version_id, now=None):
     if authority is None:
         return []
     v = conn.execute(select(trip_versions).where(trip_versions.c.id == version_id)).first()
-    if v is None or v.content_state != 'DRAFT':
-        return []   # frozen versions are never changed
+    if v is None or v.content_state != 'DRAFT' or v.archived_at is not None:
+        return []   # frozen and replaced versions are never changed
     revision = v.draft_revision
     touched = []
     for row in _stops(conn, version_id):

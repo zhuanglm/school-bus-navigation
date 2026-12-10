@@ -11,6 +11,10 @@ no existing table is rebuilt. Patterns only, no student data.
 
 version_run_notes keeps a version's Run-level comments (BusPlanner "Comment 1"),
 encrypted like student notes because the free text may name a student.
+
+trip_versions.archived_at / replaced_by_version_id: a draft replaced by a newer
+upload of the same trip leaves review and is kept as history (added with plain
+ALTER TABLE ADD COLUMN, so the table and its triggers are not rebuilt).
 """
 from alembic import op
 import sqlalchemy as sa
@@ -22,6 +26,8 @@ depends_on = None
 
 
 def upgrade():
+    op.add_column('trip_versions', sa.Column('archived_at', sa.Text(), nullable=True))
+    op.add_column('trip_versions', sa.Column('replaced_by_version_id', sa.Text(), nullable=True))
     op.create_table(
         'parser_configs',
         sa.Column('id', sa.Text(), nullable=False),
@@ -62,6 +68,8 @@ def upgrade():
 
 
 def downgrade():
+    op.execute('ALTER TABLE trip_versions DROP COLUMN replaced_by_version_id')
+    op.execute('ALTER TABLE trip_versions DROP COLUMN archived_at')
     op.drop_table('version_run_notes')
     op.drop_index('ux_parser_configs_enabled', table_name='parser_configs')
     op.drop_table('parser_configs')
