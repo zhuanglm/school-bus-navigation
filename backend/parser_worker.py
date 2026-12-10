@@ -1,6 +1,7 @@
-"""Isolated preview worker; reuse inspected development adapter until formal rewrite."""
+"""Isolated preview worker: generic parser engine plus the enabled format configs (docs/PARSER-PLUGINS.md)."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -14,8 +15,11 @@ def load(name):
     return module
 
 
-def parse_preview(path):
+def parse_preview(path, configs=None):
     import pdfplumber
+    from . import parser_engine
+    if configs is None:
+        configs = parser_engine.enabled_configs(os.environ.get('SCHOOL_NAV_DATABASE_URL'))
     with pdfplumber.open(path) as pdf:
         if not pdf.pages or len(pdf.pages) > 15:
             return dict(status='failed', error='page_limit')
@@ -24,11 +28,17 @@ def parse_preview(path):
         if sum(len(p.chars) for p in pdf.pages) > 500_000:
             return dict(status='failed', error='text_limit')
         first = pdf.pages[0].extract_text() or ''
-        if 'Route Directions' not in first or 'Run:' not in first:
-            return dict(status='failed', error='unsupported_format')
-    parsed = load('parse_voyago').parse(str(path))
+    matched = parser_engine.detect(configs, first)
+    if not matched:
+        return dict(status='failed', error='unsupported_format')
+    if len(matched) > 1:
+        # Two configs claim the same file: their detection is too broad. Never pick one.
+        return dict(status='failed', error='format_conflict')
+    cfg = matched[0]
+    parsed = parser_engine.parse(str(path), cfg)
     if not parsed['runs']:
         return dict(status='failed', error='no_runs')
+    # route_totals is the only check in the engine's list so far (Voyago's redundant totals).
     validator = load('validate')
     runs = []
     for run in parsed['runs']:
@@ -55,7 +65,7 @@ def parse_preview(path):
                 step['between_stops'] = [before, after]
         run.update(status='needs_review', parser_issue_count=issue_count, checks=checks)
         runs.append(run)
-    return dict(schema_version='preview-0.1', status='needs_review',
+    return dict(schema_version='preview-0.1', status='needs_review', format=parser_engine.format_info(cfg),
                 navigation_ready=False, header=parsed['header'], generated=parsed['generated'],
                 document_warning_count=len(parsed['warnings']), runs=runs)
 

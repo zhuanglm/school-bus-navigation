@@ -1,4 +1,4 @@
-"""First-release persistence schema (docs/PERSISTENCE-PLAN.md, 32 tables; 0003 adds location_library).
+"""First-release persistence schema (docs/PERSISTENCE-PLAN.md, 32 tables; 0003 adds location_library, 0004 parser_configs).
 
 Written with SQLAlchemy Core only so the same metadata can later target
 PostgreSQL. Identifiers are application generated UUIDv7 text, timestamps are
@@ -478,5 +478,24 @@ location_library = Table(
     coord_pair('lon', 'lat', 'coords'))
 Index('ix_location_library_key', location_library.c.authority_id, location_library.c.match_key)
 
-TABLE_COUNT = 33
+# docs/PARSER-PLUGINS.md 2.6: versions of declarative format configs. At most one ENABLED
+# version per format; it replaces the built-in config of the same format_id. Reviewer and
+# enabler are recorded separately so a two-person rule can be added later; one person may
+# do both for now (owner's decision 2026-12-10). Configs hold patterns only, no student data.
+parser_configs = Table(
+    'parser_configs', metadata, pk(),
+    Column('format_id', Text, nullable=False), Column('version', Integer, nullable=False),
+    Column('yaml_text', Text, nullable=False), Column('sha256', Text, nullable=False),
+    Column('state', Text, nullable=False),
+    fk('created_by', 'users.id'), ts('created_at'),
+    fk('reviewed_by', 'users.id', nullable=True), ts('reviewed_at', nullable=True),
+    fk('enabled_by', 'users.id', nullable=True), ts('enabled_at', nullable=True),
+    ts('retired_at', nullable=True), Column('validation_json', Text),
+    UniqueConstraint('format_id', 'version'),
+    enum_check('state', ('DRAFT', 'TESTED', 'ENABLED', 'RETIRED')),
+    CheckConstraint("state <> 'ENABLED' OR (enabled_by IS NOT NULL AND enabled_at IS NOT NULL)", name='enabled_recorded'))
+Index('ux_parser_configs_enabled', parser_configs.c.format_id, unique=True,
+      sqlite_where=text("state = 'ENABLED'"), postgresql_where=text("state = 'ENABLED'"))
+
+TABLE_COUNT = 34
 assert len(metadata.tables) == TABLE_COUNT, sorted(metadata.tables)

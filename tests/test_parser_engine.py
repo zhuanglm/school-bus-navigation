@@ -1,0 +1,212 @@
+"""Generic parser engine + built-in Voyago config (docs/PARSER-PLUGINS.md, step 1).
+
+The golden tests hold the engine to the development parser field for field, on
+fictional PDFs only. Real route books are compared locally and never committed.
+"""
+import json
+import os
+import tempfile
+import unittest
+from io import BytesIO
+
+from reportlab.pdfbase.pdfmetrics import stringWidth
+from reportlab.pdfgen.canvas import Canvas
+from sqlalchemy import insert
+
+from backend import parser_engine as engine
+from backend.db import new_id, utcnow, write_tx
+from backend.db.schema import parser_configs
+from backend.demo_pdf import demo_pdf
+from backend.parser_worker import load, parse_preview
+from storage_helpers import StorageCase
+
+VOYAGO = (engine.BUILTIN_DIR / 'voyago-route-directions.yaml').read_text(encoding='utf-8')
+
+
+def tricky_pdf():
+    """Fictional Voyago-style layout with every row kind the config has to tell apart."""
+    stream = BytesIO()
+    c = Canvas(stream, pagesize=(612, 792), invariant=1)
+    y = [760]
+
+    def text(value, x=10, bold=False):
+        c.setFont('Helvetica-Bold' if bold else 'Helvetica', 9)
+        c.drawString(x, y[0], value)
+
+    def nl():
+        y[0] -= 15
+
+    def row(time, action, desc, direction, distance, bold=False):
+        for x, value in [(10, time), (85, action), (146, desc), (370, direction), (490, distance)]:
+            if value:
+                text(value, x=x, bold=bold)
+        nl()
+
+    for value in ['Route Directions', 'Route: V00', 'Driver: Operator: Voyago Capacity: 70 Vehicle: SYNTHETIC',
+                  'Description: Fictional layout test', 'Schools: DEMO SCHOOL (SYN)', 'Stray header line',
+                  'Run: SYN.002 Description: AM DEMO Frequency: MTWRF',
+                  'Riders: 3 Stops: 3 Start Time: 7:00 AM End Time: 7:20 AM (20 min) Distance: 1.2 km',
+                  'Schools: DEMO SCHOOL (SYN)', 'Time Action Description (Load)(Crossing) Dir Distance']:
+        text(value)
+        nl()
+    row('7:00 AM', 'Start', 'EXAMPLE RD', 'NE', '0 m')
+    text('SYNTHETIC NOTE BEFORE ANY STUDENT', 146)
+    nl()
+    row('7:02 AM', 'Stop 1', '1 EXAMPLE RD (NW) (2) (C)', '', '0.2 km', True)
+    text('SYN:', 10); text('JK', 85); text('Example, Fictional*^', 146)
+    nl()
+    text('ALLERGY NOTE EFFECTIVE JAN 5TH', 146)
+    nl()
+    text('SYN:', 10); text('2', 85); text('Sample, Person', 146)
+    nl()
+    row('', 'Slight', 'SAMPLE AVE', 'E', '300 m')
+    row('', 'Left', '', '', '')
+    text('7:05 AM', 10); text('Sharp', 85)
+    # Glued across the action/description boundary: 'Left' ends in the action column, 'CARP' starts after it.
+    text('LeftCARP', 138.2 - stringWidth('Left', 'Helvetica', 9))
+    text('N', 370); text('400 m', 490)
+    nl()
+    row('7:10 AM', 'Stop', '2 LONG FICTIONAL STOP NAME', '', '0.3 km', True)
+    row('', '', 'CONTINUED (1)', '', '', True)
+    text('SYN:', 10); text('SK', 85); text('Another, Example', 146)
+    nl()
+    row('7:20 AM', 'Stop 3', 'DEMO SCHOOL ACC (3)', '', '0.3 km', True)
+    row('7:25 AM', '', '', '', '')
+    row('7:20 AM', 'End', 'EXAMPLE RD', '', '0 m')
+    text('* = Met at Bus, ^ = Bus Patroller')
+    nl()
+    text('Generated: 2026-12-04 7:00 AM 1 of 1')
+    c.save()
+    return stream.getvalue()
+
+
+class Pdf:
+    def __init__(self, data):
+        self.data = data
+
+    def __enter__(self):
+        f = tempfile.NamedTemporaryFile(suffix='.pdf', delete=False)
+        f.write(self.data)
+        f.close()
+        self.path = f.name
+        return f.name
+
+    def __exit__(self, *exc):
+        os.unlink(self.path)
+
+
+class GoldenTest(unittest.TestCase):
+    def setUp(self):
+        self.cfg = engine.load_config_text(VOYAGO)
+        self.old = load('parse_voyago')
+
+    def assertSameAsDevelopmentParser(self, data):
+        with Pdf(data) as path:
+            old = self.old.parse(path)
+            new = engine.parse(path, self.cfg)
+        self.assertEqual(json.dumps(new, ensure_ascii=False), json.dumps(old, ensure_ascii=False))
+        return new
+
+    def test_demo_pdf_is_identical(self):
+        doc = self.assertSameAsDevelopmentParser(demo_pdf())
+        self.assertEqual(len(doc['runs']), 2)
+
+    def test_every_row_kind_is_identical(self):
+        doc = self.assertSameAsDevelopmentParser(tricky_pdf())
+        run = doc['runs'][0]
+        stops = run['stops']
+        self.assertEqual([s['seq'] for s in stops], [1, 2, 3])
+        self.assertEqual(stops[0]['intersection_qualifier'], 'NW')
+        self.assertTrue(stops[0]['crossing'])
+        self.assertEqual(stops[0]['students'][0]['flags'], ['bus_patroller', 'met_at_bus'])
+        self.assertEqual(stops[0]['students'][0]['note_types'], ['medical'])
+        self.assertEqual(len(stops[0]['students'][0]['date_mentions']), 1)
+        self.assertEqual(stops[1]['name'], 'LONG FICTIONAL STOP NAME CONTINUED')
+        self.assertEqual(stops[2]['extra_times'], ['7:25 AM'])
+        moves = [s for s in run['steps'] if s['kind'] == 'move']
+        self.assertIn('Slight Left', [m['action'] for m in moves])
+        sharp = next(m for m in moves if m['action'] == 'Sharp Left')
+        self.assertEqual(sharp['road'], 'CARP')
+        self.assertEqual(len(doc['warnings']), 1)
+        self.assertTrue(any('orphan note' in i for i in run['issues']))
+
+
+class ConfigCheckTest(unittest.TestCase):
+    def refuse(self, text, message):
+        with self.assertRaises(engine.ConfigError) as ctx:
+            engine.load_config_text(text)
+        self.assertIn(message, str(ctx.exception))
+
+    def test_unknown_or_unsafe_content_is_refused(self):
+        self.refuse(VOYAGO + '\nexec: rm\n', 'unknown keys')
+        self.refuse(VOYAGO.replace('kind: move', 'kind: run_code'), 'unknown kind')
+        self.refuse(VOYAGO.replace('checks: [route_totals]', 'checks: [call_home]'), 'checks')
+        self.refuse(VOYAGO.replace("first_word: '^[A-Z]{2,4}:$'", "first_word: '([A-Z'"), 'bad pattern')
+        self.refuse(VOYAGO.replace("first_word: '^[A-Z]{2,4}:$'", "first_word: '" + 'A' * 500 + "'"), 'longer')
+        self.refuse(VOYAGO.replace('filled: [action], empty', 'filled: [salary], empty'), 'unknown column')
+        self.refuse(VOYAGO.replace('schema: 1', 'schema: 2'), 'not supported')
+        self.refuse('!!python/object/apply:os.system ["true"]', 'not valid YAML')
+        self.refuse('- just a list', 'must be a mapping')
+        self.refuse('a: ' + 'x' * 70000, 'too large')
+
+    def test_builtin_loads_with_hash(self):
+        cfgs = engine.builtin_configs()
+        self.assertEqual([c['format_id'] for c in cfgs], ['voyago-route-directions'])
+        self.assertEqual(len(cfgs[0]['_sha256']), 64)
+
+
+class WorkerTest(unittest.TestCase):
+    def test_preview_records_config_and_refuses_unknown_or_conflicting_formats(self):
+        cfg = engine.load_config_text(VOYAGO)
+        with Pdf(demo_pdf()) as path:
+            result = parse_preview(path, configs=[cfg])
+            self.assertEqual(result['format']['format_id'], 'voyago-route-directions')
+            self.assertEqual(result['format']['config_sha256'], cfg['_sha256'])
+            self.assertEqual(len(result['runs']), 2)
+            other = engine.load_config_text(VOYAGO.replace('format_id: voyago-route-directions',
+                                                           'format_id: other-format'))
+            self.assertEqual(parse_preview(path, configs=[cfg, other])['error'], 'format_conflict')
+            self.assertEqual(parse_preview(path, configs=[])['error'], 'unsupported_format')
+
+
+class EnabledConfigTest(StorageCase, unittest.TestCase):
+    def setUp(self):
+        self.make_db()
+
+    def tearDown(self):
+        self.drop_db()
+
+    def add(self, version, body, state='ENABLED', format_id='voyago-route-directions'):
+        now = utcnow()
+        with write_tx(self.engine) as conn:
+            conn.execute(insert(parser_configs).values(
+                id=new_id(), format_id=format_id, version=version, yaml_text=body, sha256='x', state=state,
+                created_by=self.user, created_at=now,
+                enabled_by=self.user if state == 'ENABLED' else None, enabled_at=now if state == 'ENABLED' else None))
+
+    def test_enabled_row_replaces_builtin_and_bad_rows_are_ignored(self):
+        self.assertEqual(engine.enabled_configs(self.url)[0]['_source'], 'builtin')
+        self.add(1, VOYAGO, state='DRAFT')
+        self.assertEqual(engine.enabled_configs(self.url)[0]['_source'], 'builtin')
+        self.add(2, VOYAGO.replace('title: Voyago Route Directions', 'title: Voyago v2'))
+        cfgs = engine.enabled_configs(self.url)
+        self.assertEqual((cfgs[0]['_source'], cfgs[0]['_version'], cfgs[0]['title']), ('table', 2, 'Voyago v2'))
+        self.add(1, 'not: [valid', format_id='broken-format')
+        self.assertEqual(len(engine.enabled_configs(self.url)), 1)
+
+    def test_one_enabled_version_per_format(self):
+        self.add(1, VOYAGO)
+        with self.assertRaises(Exception):
+            self.add(2, VOYAGO)
+
+    def test_missing_table_falls_back_to_builtins(self):
+        path = tempfile.mktemp(suffix='.db')
+        try:
+            self.assertEqual(engine.enabled_configs(f'sqlite:///{path}')[0]['_source'], 'builtin')
+        finally:
+            if os.path.exists(path):
+                os.unlink(path)
+
+
+if __name__ == '__main__':
+    unittest.main()
