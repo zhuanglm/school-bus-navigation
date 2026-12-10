@@ -153,3 +153,18 @@ console.log('PASS: a library position in the upload preview stays visible as a c
  assert(/rotate\(/.test(text.attrs.transform));
  console.log('PASS: street names appear along their roads when zoomed in');
 }
+// The line legend lists only the line styles drawn on this map.
+{
+ frames.length=0;
+ const bridged={stops:[{seq:1,name:'A',students:[],map:{coordinates:[-76,45]}},{seq:2,name:'B',students:[],map:{coordinates:[-75.99,45.01]}}],
+  map:{located_stops:2,total_stops:2,context:[],segments:[{from_stop:1,to_stop:2,coordinates:[[-76,45],[-75.99,45.01]],bridge:{coordinates:[[-76,45],[-75.995,45.005]]}}]}};
+ const view=context.window.routeMap(bridged,'zh');frames.forEach(fn=>fn());
+ const legend=descendants(view).find(e=>e.className==='line-legend');
+ const items=legend.children.map(li=>li.children[1].textContent);
+ assert.equal(items.length,2);
+ assert(items[0].startsWith('按路书走通'));
+ assert(items[1].startsWith('导航补齐'));
+ const plain=context.window.routeMap({stops:[],map:{located_stops:0,total_stops:0,context:[],segments:[]}},'zh');
+ assert(!descendants(plain).some(e=>e.className==='line-legend'));
+ console.log('PASS: the legend lists only the line styles on the map');
+}
