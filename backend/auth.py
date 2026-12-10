@@ -290,6 +290,13 @@ def session_login(engine, token):
     return row.login if row else None
 
 
+def is_active(engine, login):
+    """True when this login exists and is ACTIVE (Basic auth has no session to carry the check)."""
+    with engine.connect() as conn:
+        return conn.execute(select(users.c.id).where(users.c.login == login, users.c.status == 'ACTIVE')).first() \
+            is not None
+
+
 def end_session(engine, token):
     if not token:
         return

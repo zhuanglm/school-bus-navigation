@@ -162,6 +162,8 @@ def create_app(config=None):
                 and basic.type.lower() == 'basic'
                 and hmac.compare_digest((basic.username or '').encode(), app.config['UPLOAD_USER'].encode())
                 and hmac.compare_digest((basic.password or '').encode(), app.config['UPLOAD_PASSWORD'].encode())):
+            if 'db' in app.extensions and not auth.is_active(app.extensions['db'], app.config['UPLOAD_USER']):
+                return jsonify(error='account_disabled'), 403
             g.login = app.config['UPLOAD_USER']
             return None
         if request.endpoint in {'index', 'asset', 'library_page', 'version_page', 'formats_page'}:

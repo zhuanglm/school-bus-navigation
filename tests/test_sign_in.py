@@ -352,6 +352,24 @@ class SignInTest(StorageCase, unittest.TestCase):
         basic = {'Authorization': 'Basic ' + base64.b64encode(('raymond:' + PASSWORD).encode()).decode()}
         self.assertEqual(self.get('/api/context', self.app.test_client(), headers=basic).status_code, 200)
 
+    def test_disabled_admin_is_refused_on_every_path(self):
+        page = self.get('/login')
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+        self.assertEqual(self.post('/login', data={'csrf': csrf, 'username': 'raymond', 'password': PASSWORD})
+                         .status_code, 303)
+        with self.engine.begin() as conn:
+            conn.execute(update(users).where(users.c.login == 'raymond').values(status='DISABLED'))
+        basic = {'Authorization': 'Basic ' + base64.b64encode(('raymond:' + PASSWORD).encode()).decode()}
+        fresh = self.app.test_client()
+        for path in ('/api/formats', '/api/context', '/api/library'):
+            with self.subTest(path=path):
+                self.assertEqual(self.get(path, fresh, headers=basic).status_code, 403)
+                self.assertEqual(self.get(path).status_code, 401)   # the earlier session ends too
+        page = self.get('/login', fresh)
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+        response = self.post('/login', fresh, data={'csrf': csrf, 'username': 'raymond', 'password': PASSWORD})
+        self.assertEqual(response.status_code, 403)
+
     def test_password_login_can_be_turned_off(self):
         app = self.new_app(PASSWORD_LOGIN=False)
         client = app.test_client()
