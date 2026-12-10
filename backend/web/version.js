@@ -36,7 +36,7 @@ function render(){
  mapSection=window.routeMap(run,lang);$('#map').replaceChildren(mapSection);
  $('#review').hidden=!v.editable;if(v.editable)refreshReview();else $('#review').replaceChildren();
 }
-let mapSection=null,watching=false,approval=null,approvalMsg='',approvalError=false;
+let mapSection=null,watching=false,rewatch=false,approval=null,approvalMsg='',approvalError=false;
 const approvalWords={
  zh:{title:'整条路线',checks:{turn_restriction_relations:'地图转弯限制',vehicle_dimensions:'车辆尺寸限制'},items:{points_resolved:'站点位置：自动核对正常或已人工处理',not_yet_verified:'尚未实现的检查（如实列出，不影响批准）',segments_checked:'全部路段已按当前内容检查完成',no_blocking_issues:'没有未处理的阻止问题',access:'你有这条行程的访问权',effective_date_confirmed:'生效日期已确认'},effective:'生效日期（留空表示今天）',approve:'批准整条路线',approving:'正在批准…',approved:'已批准并冻结。',pending:(d,tz)=>`已批准，计划 ${d} 生效（${tz}）。到日期后仍需人工启用，不会自动切换。`,activate:'启用此版本',not_yet:(d)=>`${d} 之前不能启用。`,activated:'已启用。',edit:'编辑（建立修订草稿）',edit_hint:'修改会建立你自己的修订草稿，当前版本保持不变。',blocked:'还不能批准：',baseline:'这条行程的当前生效版本已变化，请重新打开后再批准。',failed:'操作失败，请重试。',frozen:'此版本已冻结，内容不能直接修改。'},
  en:{title:'Whole route',checks:{turn_restriction_relations:'map turn restrictions',vehicle_dimensions:'vehicle dimension limits'},items:{points_resolved:'Stop positions: automatically normal or handled by a person',not_yet_verified:'Checks not implemented yet (listed, do not block)',segments_checked:'All segments checked for the current content',no_blocking_issues:'No open blocking issues',access:'You have access to this trip',effective_date_confirmed:'Effective date confirmed'},effective:'Effective date (empty = today)',approve:'Approve whole route',approving:'Approving…',approved:'Approved and frozen.',pending:(d,tz)=>`Approved for ${d} (${tz}). It must still be activated manually on or after that date.`,activate:'Activate this version',not_yet:(d)=>`Cannot be activated before ${d}.`,activated:'Activated.',edit:'Edit (create revision draft)',edit_hint:'Edits go into your own revision draft; this version stays unchanged.',blocked:'Not ready to approve:',baseline:'The active version of this trip changed. Reopen and approve again.',failed:'Something went wrong. Please try again.',frozen:'This version is frozen and cannot be edited directly.'},
@@ -91,11 +91,14 @@ function showProgress(state,text){
  box.replaceChildren(node('span',text||''));
  if(state==='queued'||state==='running'){const track=node('div',undefined,'progress-track');track.append(node('div',undefined,'progress-bar'));box.append(track);}
 }
-async function watchChecks(){
- if(watching)return;watching=true;let seen=false;
+async function watchChecks(atLoad){
+ if(watching){rewatch=true;return;}  // a check queued meanwhile: the running watcher looks again
+ watching=true;let seen=!atLoad;  // after a change the results are reloaded even if the check already finished
  try{for(let i=0;i<120;i++){
+   rewatch=false;
    const res=await fetch(`../api/versions/${encodeURIComponent(id)}/checks`,{cache:'no-store'});if(!res.ok)break;
    const data=await res.json(),P=w().progress,job=data.jobs.find(j=>j.state==='RUNNING')||data.jobs.find(j=>j.state==='QUEUED');
+   if(!job&&rewatch){seen=true;await new Promise(r=>setTimeout(r,500));continue;}
    if(!job){if(seen){showProgress('done',P.done);await fetchView();setTimeout(()=>{if(!watching)showProgress(null);},6000);}else showProgress(null);break;}
    seen=true;
    if(job.state==='RUNNING'){const since=Date.parse(job.started_at?.endsWith('Z')||/[+-]\d\d:\d\d$/.test(job.started_at||'')?job.started_at:(job.started_at||'')+'Z');
@@ -111,7 +114,7 @@ async function load(){
   if(res.status===401){location.href='login';return;}
   const body=await res.json().catch(()=>({}));
   if(!res.ok)throw new Error(res.status===404?'not_found':body.error==='storage_disabled'?'storage':'load_failed');
-  view=body;setStatus('');render();loadApproval();if(view.version.editable)watchChecks();  // a check may already be running
+  view=body;setStatus('');render();loadApproval();if(view.version.editable)watchChecks(true);  // a check may already be running
  }catch(error){view=null;setStatus(words.zh[error.message]?error.message:'load_failed',true);}
 }
 function vehicleChoice(){const wc=$('#wheelchair').value;return {body_group:$('#vehicle-body').value,wheelchair_accessible:wc==='unknown'?null:wc==='true',basis:'user_confirmed'};}
