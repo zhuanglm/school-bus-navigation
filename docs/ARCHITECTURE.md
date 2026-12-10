@@ -717,6 +717,93 @@ OSM 常把转弯画成两条有名道路之间几米长的无名路段（例如�
 - 数据库只监听本机。
 - 服务器的 CPU、内存和磁盘我没有看到，部署前需要确认。
 
+### 8.4 用户注册、登录与账号管理（2026-12-10 设计，尚未实现）
+
+现状：只有一个部署时配置的账号（`UPLOAD_USER` / `UPLOAD_PASSWORD`，另保留 API 的 Basic 认证），所有数据都记在这个账号名下，格式管理员由环境变量 `SCHOOL_NAV_FORMAT_ADMINS` 按登录名指定。试用阶段由用户自己注册、上传自己的路书，因此改为每人一个账号，通过 Google、Microsoft、Apple 登录（OIDC），系统不保存密码。
+
+#### 8.4.1 注册开关
+
+- 配置项 `SIGNUP_MODE`：`open`（试用期默认，任何人用三家之一登录后即可注册）、`invite`（只接受管理员生成的一次性邀请链接）、`domain`（只接受 `SIGNUP_ALLOWED_DOMAINS` 列出的邮箱域名，且该邮箱必须由提供方标为已验证）、`closed`（不再接受新用户）。改模式只影响新注册，已有账号照常登录；停用个别账号用账号状态 `DISABLED`。
+- 注册和登录做基本频率限制（PRD 2.1）：同一 IP 每小时注册次数、每分钟登录回调次数设上限，具体阈值待定（PRD 15 第 5 项）。
+- 提供方已验证邮箱，所以不再另发验证邮件；PRD 2.1 的“邮箱验证”由提供方的 `email_verified` 满足。Microsoft 例外，见 8.4.3。
+
+#### 8.4.2 注册流程和新用户默认看到的内容
+
+1. 用户在登录页选 Google、Microsoft 或 Apple，系统按授权码流程（PKCE、`state`、`nonce`）跳到提供方，回调后校验 ID Token：签名（提供方 JWKS）、`iss`、`aud`、`exp`／`iat`、`nonce`。
+2. 已有账号的身份（`provider + issuer + subject`）直接登录。没有账号且注册开放时进入一次性的“完成注册”页：选择运输局及所属公司（只能从已配置的有效关联中选，PRD 2.1）、显示名、界面语言。提交后建立 `users`、`user_identities`、`org_memberships`，写审计。
+3. 新用户只看到自己的内容：上传页、自己的草稿、通过自己上传取得行程权限（PRD 2.4）的 Run。不因同公司看到别人的路线，也看不到别人未发布的草稿（现有 `library()` 已按行程授权和本人草稿过滤）。
+4. 格式管理、平台管理员功能默认没有。
+
+#### 8.4.3 三家提供方的差异
+
+| | Google | Microsoft | Apple |
+| --- | --- | --- | --- |
+| 端点 | 标准 OIDC 发现文档 | `common` 端点，同时接受个人账号和工作／学校账号 | 标准 OIDC，回调为 `form_post` |
+| 身份主键 | `sub` | `tid` + `oid`（`sub` 按应用成对生成，也可用；`iss` 随租户变化，按 `https://login.microsoftonline.com/{tid}/v2.0` 校验） | `sub`（同一开发者团队下稳定） |
+| 邮箱 | `email` + `email_verified` | `email` 可能缺失或未经验证（工作账号可由租户管理员随意设置），**不能用于自动关联或域名白名单** | 可能是私密中转邮箱（`@privaterelay.appleid.com`）；`email_verified` 为真 |
+| 姓名 | 每次都有 | 每次都有 | **只在第一次授权时**随回调表单的 `user` 字段给出，不在 ID Token 里；第一次就要保存，之后拿不到 |
+| 客户端密钥 | 固定密钥 | 固定密钥，最长 24 个月到期，需轮换 | 用 `.p8` 私钥按 ES256 签发的 JWT，有效期最长 6 个月；服务端每次按需生成短期 JWT，不手工轮换 |
+
+Apple 的 `form_post` 是跨站 POST，`SameSite=Lax` 的会话 Cookie 不会随之发送，所以 `state`、`nonce`、PKCE 校验码不能只放在会话里：登录发起时存到服务端表（以 `state` 为键，10 分钟过期，一次性使用），或单独设一个 `SameSite=None; Secure; HttpOnly` 的短期 Cookie。三家统一用服务端存法。
+
+#### 8.4.4 账号关联
+
+- 一个账号可以挂多个身份（`user_identities`）。
+- **自动关联**只在新身份的邮箱经提供方验证（Google、Apple）且与某账号已有的已验证邮箱完全相同时进行，并写审计、在下次登录时提示。Microsoft 身份和 Apple 中转邮箱不参与自动关联。
+- 其他情况只能在已登录状态下到“账号设置 → 添加登录方式”主动关联。账号至少保留一个身份，最后一个身份不能解除。
+- 同一身份不能挂到两个账号上（`provider + issuer + subject` 唯一）。
+
+#### 8.4.5 从现有单一账号迁移
+
+- 现有数据都属于 `users.login = 'raymond'`（草稿、批准记录、行程授权、点位决定、位置库的 `confirmed_by`、格式配置的创建／启用人、审计）。不改这些记录，只给这一行挂上新身份：部署后运行 `python -m backend.manage claim-account raymond`，输出 15 分钟内有效的一次性链接；产品负责人打开链接并用任一提供方登录，该身份挂到原账号上。以后可再按 8.4.4 添加其他提供方。
+- 格式管理员从环境变量改为数据库角色：迁移时给 `raymond` 写入 `user_roles(FORMAT_ADMIN)` 和 `platform_admins`。环境变量保留一个版本作兜底，之后删除。
+- 认领完成并确认能登录后，关闭密码登录和 API Basic 认证（配置 `PASSWORD_LOGIN=off`）；在此之前两种方式并存，避免被锁在外面。
+- 迁移 0006：新增 `user_identities`、`oidc_login_states`、`user_sessions`、`signup_invites`；`users` 增加 `email_verified_at`、`deleted_at`。只加表和列，不重建现有表。
+
+#### 8.4.6 会话、CSRF 与退出
+
+- 登录成功后建立服务端会话记录 `user_sessions`（随机 ID 的哈希、用户、创建／最近使用／到期时间、撤销时间），Cookie 只存会话 ID：`Secure`、`HttpOnly`、`SameSite=Lax`、路径 `/school-nav/`。登录时换新会话 ID，防止会话固定。
+- 有效期沿用现有设置：勾选“记住我”30 天，否则浏览器关闭即失效；闲置 30 天自动失效。账号停用、删除或在“账号设置”里“退出所有设备”时，撤销该用户全部会话，下一次请求即生效。
+- 写操作继续检查 `Origin` 与本站一致，并保留现有 CSRF 令牌；登录回调只接受与发起时一致的 `state`。
+- 退出：删除服务端会话和 Cookie，回到登录页。不调用提供方的全局退出，不会把用户从 Google／Microsoft／Apple 本身退出。
+
+#### 8.4.7 密钥、回调地址与服务器配置
+
+- 回调地址（每家一个）：`https://<站点域名>/school-nav/upload/auth/<google|microsoft|apple>/callback`。Apple 不接受 IP 地址和 `localhost`，必须是有有效证书的域名。
+- 密钥放服务器私有环境文件（与现有 `SESSION_SECRET` 相同的位置和权限），不入仓库：`OIDC_GOOGLE_CLIENT_ID`／`_SECRET`、`OIDC_MICROSOFT_CLIENT_ID`／`_SECRET`、`OIDC_APPLE_SERVICES_ID`、`OIDC_APPLE_TEAM_ID`、`OIDC_APPLE_KEY_ID`、`OIDC_APPLE_PRIVATE_KEY_FILE`（.p8 文件路径，权限 600）。没配齐的提供方不在登录页显示。
+- 用现成的 OIDC 客户端库（Authlib）做发现、JWKS 缓存和 Token 校验，不自己写签名校验。
+
+#### 8.4.8 产品负责人需要在各家控制台做的事
+
+- **Google（Google Cloud Console）：** 新建项目 → “API 和服务 → OAuth 同意屏幕”：用户类型“外部”，填应用名、支持邮箱、授权网域，范围只要 `openid`、`email`、`profile`，然后发布为“正式版”（只用这三个基础范围不需要 Google 审核）→ “凭据 → 创建 OAuth 客户端 ID → Web 应用”，填上面的回调地址 → 把客户端 ID 和密钥交给部署。
+- **Microsoft（Microsoft Entra 管理中心）：** “应用注册 → 新注册”，支持的账户类型选“任何组织目录中的账户和个人 Microsoft 账户”，重定向 URI 选 Web 并填回调地址 → “证书和密码 → 新客户端密码”，记下到期日 → API 权限保留 `openid`、`email`、`profile`。部分公司租户禁止员工同意未验证发布者的应用，员工会看到“需要管理员批准”；需要时完成发布者验证（要有 Microsoft 合作伙伴账号）。
+- **Apple（Apple Developer，需付费开发者会员）：** “Identifiers”新建 App ID 并勾选 Sign in with Apple → 新建 Services ID（就是客户端 ID），在其 Sign in with Apple 配置里填域名和回调地址 → “Keys”新建一个启用 Sign in with Apple 的私钥，下载 .p8（只能下载一次），记下 Key ID 和 Team ID → 交给部署。以后如需给中转邮箱发邮件，要在“Sign in with Apple for Email Communication”登记发件域名。
+
+#### 8.4.9 审计
+
+写入现有 `audit_log`，只记操作人、动作、提供方、时间、结果，不记 Token、邮箱全文以外的个人信息：`USER_SIGNED_UP`、`LOGIN`、`LOGIN_REJECTED`（原因代码，如 `signup_closed`、`state_mismatch`、`token_invalid`）、`IDENTITY_LINKED`／`UNLINKED`、`LOGOUT`、`SESSIONS_REVOKED`、`ROLE_CHANGED`、`ACCOUNT_DISABLED`、`ACCOUNT_DELETED`、`SIGNUP_MODE_CHANGED`、`ACCOUNT_CLAIMED`。
+
+#### 8.4.10 删除账号
+
+- 用户在“账号设置”里删除账号，需重新登录一次确认。立即：撤销全部会话；删除身份记录；`users` 置 `DISABLED`、写 `deleted_at`，邮箱和显示名清空（去标识化）；删除本人未发布的草稿及其学生资料；撤销本人的行程授权。Apple 身份调用 Apple 的 Token 撤销接口。
+- 保留：已冻结的共享版本、位置库条目、审计记录，操作人显示为“已删除用户”。这与 PRD 11.1“共享路线及必要历史记录按保留策略处理”一致；保留多久仍待定（PRD 15 第 2 项）。
+- 删除后用同一提供方再登录，视为新用户。
+
+#### 8.4.11 测试
+
+- 用本地模拟 OIDC 提供方（测试内生成 RSA／EC 密钥，提供发现文档和 JWKS，签发 ID Token），不访问外网。
+- 覆盖：三家各自的成功登录；签名错误、`iss`／`aud`／`nonce`／过期不符被拒；`state` 重放或过期被拒；Apple `form_post` 第一次带姓名、之后不带；Microsoft 不按邮箱自动关联；四种注册模式；邀请链接一次性；认领现有账号；停用和删除后会话立即失效；`Origin`／CSRF；新用户看不到别人的 Run、草稿和格式管理；格式管理员角色从数据库读取。
+- 浏览器测试改用模拟提供方登录，替换现有的密码登录步骤。
+
+#### 8.4.12 待产品负责人决定
+
+1. **位置库在开放注册后的共享范围。** 现在位置库按运输局共享：一个用户确认过的站点坐标（含住宅门牌位置），会在同一运输局其他用户（包括其他公司）上传同名站点时作为候选出现。建议试用期改为按“运输局 + 公司”共享，或只在本人内部共享。
+2. 注册是否必须选运输局和公司，还是允许先注册、上传时再选（目前上传页每次都选）。
+3. 注册、登录频率限制的具体阈值。
+4. 删除账号后保留记录的期限。
+5. Microsoft 工作账号的发布者验证是否要做（影响部分公司员工能否登录）。
+6. 是否需要隐私政策和服务条款页面（Google 正式发布同意屏幕和 Apple 都要求提供隐私政策链接）。
+
 ## 9. 分阶段实施
 
 每步单独提交、单独审查。第 1 至 3 步只用合成数据或在服务器私有目录内运行，不经网页处理真实路书；第 4 步完成后，真实文件才能通过网页上传。
