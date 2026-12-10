@@ -296,6 +296,7 @@ def create_app(config=None):
     def store_error(error):
         return jsonify(error=error.code, **error.extra), error.status
 
+    @app.post('/api/jobs/<job_id>/runs/<int:run_index>/compare')
     @app.post('/api/jobs/<job_id>/runs/<int:run_index>/save')
     def save_run_draft(job_id, run_index):
         engine, cipher = storage()
@@ -306,12 +307,15 @@ def create_app(config=None):
             live = current if current is not None and hmac.compare_digest(token, current['token']) \
                 and time.monotonic() - current['created'] <= app.config['JOB_TTL'] else None
             snapshot = dict(live) if live and live.get('status') == 'needs_review' else None
+        if request.path.endswith('/compare') and snapshot is None:
+            raise StoreError('expired', 410)
         receipt = save_run(engine, cipher, current_login(), job_id, run_index,
                            request.headers.get('Idempotency-Key', ''),
                            dict(body_group=body.get('body_group'),
                                 wheelchair_accessible=body.get('wheelchair_accessible'),
                                 decision=body.get('decision'),
-                                baseline_version_id=body.get('baseline_version_id')), snapshot)
+                                baseline_version_id=body.get('baseline_version_id')), snapshot,
+                           compare_only=request.path.endswith('/compare'))
         return jsonify(receipt)
 
     @app.get('/api/library')

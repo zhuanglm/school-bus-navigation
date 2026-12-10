@@ -51,6 +51,39 @@ class RunPersistenceTest(StorageCase, unittest.TestCase):
         with self.engine.connect() as conn:
             return conn.execute(select(func.count()).select_from(table).where(*where)).scalar()
 
+    def compare(self, job, index=0, token=None):
+        return self.client.post(f"/api/jobs/{job['job_id']}/runs/{index}/compare",
+                                json={'body_group': 'MINIBUS', 'wheelchair_accessible': True},
+                                headers={'X-Job-Token': token or job['job_token'],
+                                         'Idempotency-Key': 'compare-' + str(index)})
+
+    def test_compare_new_runs_does_not_save_content_and_save_still_works(self):
+        job, _ = self.upload()
+        for index in (0, 1):
+            result = self.compare(job, index)
+            self.assertEqual(result.status_code, 200, result.get_json())
+            self.assertEqual(result.get_json()['outcome'], 'NEW')
+        self.assertEqual(self.count(trip_versions), 0)
+        self.assertEqual(self.count(version_points), 0)
+        self.assertEqual(self.count(version_students), 0)
+        self.assertEqual(self.save(job, 0, 'save-after-compare').get_json()['outcome'], 'CREATED')
+        self.assertEqual(self.count(trip_versions), 1)
+
+    def test_compare_identical_upload_returns_existing_version_without_creating_one(self):
+        first, _ = self.upload()
+        saved = self.save(first, 0, 'first-save').get_json()
+        second, _ = self.upload()
+        result = self.compare(second).get_json()
+        self.assertEqual(result['version_id'], saved['version_id'])
+        self.assertEqual(result['outcome'], 'RESTORED')
+        self.assertEqual(self.count(trip_versions), 1)
+
+    def test_compare_invalid_token_does_not_register_or_save_a_run(self):
+        job, _ = self.upload()
+        self.assertEqual(self.compare(job, token='wrong').status_code, 410)
+        self.assertEqual(self.count(source_files), 0)
+        self.assertEqual(self.count(trip_versions), 0)
+
     def test_each_run_saves_separately_and_retry_returns_the_same_receipt(self):
         job, result = self.upload()
         self.assertEqual(len(result['runs']), 2)  # not four: any number of Runs

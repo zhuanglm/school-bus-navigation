@@ -168,7 +168,7 @@ def load_parse(conn, cipher, parse_id):
 
 # --- Save one Run ---------------------------------------------------------------
 
-def save_run(engine, cipher, actor_login, job_id, run_index, idem_key, choice, job=None):
+def save_run(engine, cipher, actor_login, job_id, run_index, idem_key, choice, job=None, *, compare_only=False):
     # choice['decision']: None the first time; KEEP or UPDATE once the differences were shown (PRD 6.3).
     """Create or restore the actor's draft for one Run. Idempotent per key."""
     body_group, wheelchair = choice.get('body_group'), choice.get('wheelchair_accessible')
@@ -176,7 +176,7 @@ def save_run(engine, cipher, actor_login, job_id, run_index, idem_key, choice, j
         raise StoreError('invalid_vehicle')
     if not idem_key or len(idem_key) > 128:
         raise StoreError('idempotency_key_required')
-    decision = choice.get('decision')
+    decision = None if compare_only else choice.get('decision')
     if decision not in (None, 'KEEP', 'UPDATE'):
         raise StoreError('invalid_decision')
     # A choice is bound to the baseline whose differences were shown (PRD 6.6).
@@ -184,7 +184,7 @@ def save_run(engine, cipher, actor_login, job_id, run_index, idem_key, choice, j
     if decision is not None and (not isinstance(seen, str) or not seen or len(seen) > 64):
         raise StoreError('baseline_version_required')
     req = request_hash(dict(job=job_id, run=run_index, body_group=body_group, wheelchair=wheelchair,
-                            decision=decision, baseline=seen))
+                            decision=decision, baseline=seen, compare_only=compare_only))
     resource = f'{job_id}:{run_index}'
     with write_tx(engine) as conn:
         actor = user_id(conn, actor_login)
@@ -205,13 +205,13 @@ def save_run(engine, cipher, actor_login, job_id, run_index, idem_key, choice, j
             raise StoreError('run_parse_failed', 422)
         live = (job or {}).get('result') if job and job.get('owner') == actor_login else None
         receipt = _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, idem_key,
-                                   live['runs'][run_index] if live else None, decision, seen)
+                                   live['runs'][run_index] if live else None, decision, seen, compare_only)
         _remember(conn, actor, 'save_run', resource, idem_key, req, receipt)
         return receipt
 
 
 def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, operation, run=None, decision=None,
-                     seen=None):
+                     seen=None, compare_only=False):
     # Restore: the same upload Run already has this actor's open draft.
     if run_row.workspace_version_id:
         draft = conn.execute(select(trip_versions).where(trip_versions.c.id == run_row.workspace_version_id)).first()
@@ -310,6 +310,10 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
             conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
                          .values(resolved_version_id=baseline.id, outcome='REUSED'))
             return _receipt(conn, baseline, run_row, 'KEPT')
+    if compare_only:
+        # The upload may register metadata and access, but never stores Run content or creates a draft.
+        return dict(outcome='NEW', upload_run_id=run_row.id, run_index=run_row.run_index,
+                    trip_id=trip_id, version_id=None)
     version_no = (conn.execute(select(func.max(trip_versions.c.version_no))
                                .where(trip_versions.c.trip_id == trip_id)).scalar() or 0) + 1
     base = conn.execute(select(trip_versions.c.id).where(trip_versions.c.trip_id == trip_id,

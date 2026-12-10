@@ -41,6 +41,8 @@ if(d.same_as)box.append(el('p',D.same_as(d.same_as),'hint'));
  const keep=el('button',D.keep,'secondary'),update=el('button',D.update);keep.type=update.type='button';
  keep.onclick=()=>submit('KEEP',[keep,update]);update.onclick=()=>submit('UPDATE',[keep,update]);box.append(keep,update);return box;}
 function saveRow(r){const row=el('div',undefined,'run-save'),button=el('button',t('save_run')),msg=el('span',r._saveMsg?(r._saveMsg==='kept'?(diffWords[lang]||diffWords.en).kept:t(r._saveMsg)):t('save_hint'),'hint');button.type='button';row.id='run-save-'+data.runs.indexOf(r);
+if(r._matching){row.append(el('span',(matchWords[lang]||matchWords.en).checking,'hint'));return row;}
+if(r._matchError){button.textContent=(matchWords[lang]||matchWords.en).retry;button.onclick=()=>compareRun(r);row.append(el('span',words[lang][r._matchMessage]?t(r._matchMessage):(matchWords[lang]||matchWords.en).failed,'error'),button);return row;}
 if(r._saved){const link=el('a',t(r._frozen?'open_approved':'open_saved'));link.href='version?id='+encodeURIComponent(r._saved);row.append(msg,link);return row;}
 if(r._saveMsg==='kept'){row.append(msg);return row;}
 if(r.status==='parse_failed'){button.disabled=true;msg.textContent=t('run_parse_failed');}
@@ -50,7 +52,8 @@ const keyName=decision?'_decisionKey':'_saveKey';r[keyName]=r[keyName]||crypto.r
 try{const index=data.runs.indexOf(r),response=await fetch(`../api/jobs/${encodeURIComponent(currentJob.id)}/runs/${index}/save`,{method:'POST',headers:{'Content-Type':'application/json','X-Job-Token':currentJob.token,'Idempotency-Key':r[keyName]},body:JSON.stringify({body_group:r.vehicle.body_group,wheelchair_accessible:r.vehicle.wheelchair_accessible,decision,baseline_version_id:decision?r._diff.baseline_version_id:undefined})});
 if(response.status===401){location.href='login';return;}const body=await response.json();if(!response.ok)throw new Error(body.error);
 if(body.outcome==='NEEDS_DECISION'&&body.baseline_changed){r._decisionKey=null;r._saveKey=null;r._baselineChanged=true;r._diff=body.differences;if(!r._diff)r._saveMsg='baseline_gone';render();return;}  // never act on an unseen baseline
-if(body.outcome==='NEEDS_DECISION'){r._diff=body.differences;render();return;}
+if(body.outcome==='NEEDS_DECISION'){r._match='changed';r._diff=body.differences;render();return;}
+r._match=body.outcome==='KEPT'?'kept':body.outcome==='CREATED'?'saved':'same';
 if(body.outcome==='KEPT'&&body.content_state!=='DRAFT'){r._saveMsg='kept';r._diff=null;render();return;}
 if(body.outcome==='KEPT'){r._saved=body.version_id;r._diff=null;r._saveMsg='saved_RESTORED';render();return;}  // kept the earlier draft
 r._saved=body.version_id;r._frozen=body.content_state==='FROZEN';r._diff=null;r._saveMsg='saved_'+body.outcome;render();}
@@ -58,6 +61,19 @@ catch(error){msg.textContent=t(words[lang][error.message]?error.message:'save_fa
 if(r._diff){row.append(diffPanel(r,submit),msg);return row;}
 button.onclick=()=>submit(undefined,[button]);
 row.append(button,msg);return row;}
+const matchWords={zh:{saved:'已保存草稿',kept:'已保留原有 · 本次未更新',NEW:'新线路 · 尚未保存',same:'已有线路 · 内容相同',changed:'已有线路 · 有变化，请选择保留或更新',checking:'正在比对已有线路…',failed:'比对失败，请重试',retry:'重新比对'},en:{saved:'Draft saved',kept:'Original kept · not updated',NEW:'New route · not saved',same:'Existing route · same content',changed:'Existing route · changes found; keep or update',checking:'Comparing existing routes…',failed:'Comparison failed; retry',retry:'Retry comparison'},fr:{saved:'Brouillon enregistré',kept:'Version conservée · non mise à jour',NEW:'Nouveau trajet · non enregistré',same:'Trajet existant · contenu identique',changed:'Trajet existant · modifications à examiner',checking:'Comparaison des trajets…',failed:'Échec de la comparaison',retry:'Réessayer'}};
+async function compareRun(r){
+ const job=currentJob;if(!job||r.status==='parse_failed')return;
+ r._matching=true;r._matchError=false;render();
+ try{const index=data.runs.indexOf(r),response=await fetch(`../api/jobs/${encodeURIComponent(job.id)}/runs/${index}/compare`,{method:'POST',headers:{'Content-Type':'application/json','X-Job-Token':job.token,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({body_group:r.vehicle.body_group,wheelchair_accessible:r.vehicle.wheelchair_accessible})});
+ if(response.status===401){location.href='login';return;}const body=await response.json();if(!response.ok)throw new Error(body.error);
+ if(currentJob!==job)return;
+ r._match=body.outcome==='NEEDS_DECISION'?'changed':body.outcome==='NEW'?'NEW':'same';
+ if(body.outcome==='NEEDS_DECISION')r._diff=body.differences;
+ else if(body.version_id){r._saved=body.version_id;r._frozen=body.content_state==='FROZEN';r._saveMsg='saved_'+body.outcome;}
+ }catch(error){if(currentJob===job){r._matchError=true;r._matchMessage=error.message;}}
+ finally{if(currentJob===job){r._matching=false;render();}}
+}
 let orgContext=null;
 function fillOrg(){if(!orgContext)return;const a=$('#authority'),o=$('#operator');
 if(!a.options.length){orgContext.authorities.forEach(x=>{const opt=el('option',`${x.code} · ${x.name}`);opt.value=x.code;a.append(opt);});if(orgContext.default_authority)a.value=orgContext.default_authority;}
@@ -72,8 +88,8 @@ $('#org-retry').onclick=loadOrgContext;
 loadOrgContext();
 function render(){if(!data)return;$('#results').hidden=false;$('#summary').replaceChildren();const all=data.runs;
 [[all.length,'runs'],[all.reduce((n,r)=>n+r.stops.length,0),'stops'],[all.reduce((n,r)=>n+r.steps.filter(s=>s.kind==='move').length,0),'moves']].forEach(([n,k])=>{const box=el('div',undefined,'metric');box.append(el('strong',n),el('span',t(k)));$('#summary').append(box);});
-$('#runs').replaceChildren();all.forEach((r,i)=>{const b=el('button',r.run);b.type='button';b.setAttribute('aria-pressed',i===selected);b.onclick=()=>{selected=i;render();};$('#runs').append(b);});
-const r=all[selected],panel=$('#details');panel.replaceChildren();panel.append(el('h2',`${data.header.route||''} / ${r.run}`),el('span',t('review'),'badge'));
+$('#runs').replaceChildren();all.forEach((r,i)=>{const M=matchWords[lang]||matchWords.en,b=el('button',r.run+(r._match?' · '+M[r._match]:''));b.type='button';b.setAttribute('aria-pressed',i===selected);b.onclick=()=>{selected=i;render();};$('#runs').append(b);});
+const r=all[selected],panel=$('#details');panel.replaceChildren();panel.append(el('h2',`${data.header.route||''} / ${r.run}`),el('span',r._match?(matchWords[lang]||matchWords.en)[r._match]:t('review'),'badge'));
 if(r.error){panel.append(el('p',t('error')));return;}
 panel.append(contextBox(r));
 r.reviewStopLabel=()=>({zh:r._saved?'打开路线，确认站点':'先保存路线，开始确认站点',en:r._saved?'Open route to confirm stops':'Save route to start confirming stops',fr:r._saved?'Ouvrir le trajet pour confirmer':'Enregistrer pour commencer la confirmation'})[lang];
@@ -86,7 +102,7 @@ const studentsBox=el('details');studentsBox.append(el('summary',t('students')));
 $('#language').onchange=e=>{lang=e.target.value;document.documentElement.lang=lang;document.querySelectorAll('[data-i18n]').forEach(n=>n.textContent=t(n.dataset.i18n));if(statusKey)status(statusKey,$('#status').classList.contains('error'));render();};
 $('#form').onsubmit=async e=>{e.preventDefault();if(busy)return;const file=$('#file').files[0];if(!file){status('file_required',true);return;}if(file.size>5*1024*1024){status('file_too_large',true);return;}if(!$('#vehicle-body').value){status('vehicle_body_group_required',true);return;}if(!$('#authority').value||!$('#operator').value){status('organization_required',true);return;}busy=true;$('#submit').disabled=true;$('#results').hidden=true;data=null;status('busy');
 try{const body=new FormData();body.append('file',file);for(const name of ['authority','operator','vehicle_body_group','wheelchair_accessible'])body.append(name,$('#form').elements[name].value);const response=await fetch('../api/uploads',{method:'POST',body});const result=await response.json();if(response.status===401){location.href='login';return;}if(!response.ok)throw new Error(result.error);currentJob={id:result.job_id,token:result.job_token};let completed=false;
-for(let i=0;i<100;i++){await new Promise(r=>setTimeout(r,500));const poll=await fetch(`../api/jobs/${encodeURIComponent(result.job_id)}`,{headers:{'X-Job-Token':result.job_token}});if(poll.status===401){location.href='login';return;}const job=await poll.json();if(!poll.ok)throw new Error(job.error);if(job.status==='failed')throw new Error(job.result.error);if(job.result){data=job.result;selected=0;render();status('done');completed=true;break;}}
+for(let i=0;i<100;i++){await new Promise(r=>setTimeout(r,500));const poll=await fetch(`../api/jobs/${encodeURIComponent(result.job_id)}`,{headers:{'X-Job-Token':result.job_token}});if(poll.status===401){location.href='login';return;}const job=await poll.json();if(!poll.ok)throw new Error(job.error);if(job.status==='failed')throw new Error(job.result.error);if(job.result){data=job.result;selected=0;data.runs.forEach(r=>{r._matching=r.status!=='parse_failed';});render();status('done');completed=true;await Promise.all(data.runs.map(compareRun));break;}}
 if(!completed)throw new Error('error');}catch(error){status(Object.hasOwn(words[lang],error.message)?error.message:'error',true);}finally{busy=false;$('#submit').disabled=!orgContext;}};
 
 $('#logout').onclick=async()=>{await fetch('../api/logout',{method:'POST'});location.href='login';};
