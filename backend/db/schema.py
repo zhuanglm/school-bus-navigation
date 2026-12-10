@@ -1,4 +1,4 @@
-"""First-release persistence schema (docs/PERSISTENCE-PLAN.md, 32 tables; 0003 adds location_library, 0004 parser_configs and version_run_notes).
+"""First-release persistence schema (docs/PERSISTENCE-PLAN.md, 32 tables; 0003 adds location_library, 0004 parser_configs and version_run_notes, 0005 draft archive columns).
 
 Written with SQLAlchemy Core only so the same metadata can later target
 PostgreSQL. Identifiers are application generated UUIDv7 text, timestamps are
