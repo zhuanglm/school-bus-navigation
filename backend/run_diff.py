@@ -136,6 +136,20 @@ def new_side(run):
     return _shape(stops, legs)
 
 
+def stop_changes(a, b):
+    """What changed at a stop that is in both versions, as labels only (never names or notes)."""
+    changes = ['time'] if a['time'] != b['time'] else []
+    if a['students'] != b['students']:
+        # Same number of riders but different met-at-bus counts: say exactly that.
+        changes.append('students' if a['students']['total'] != b['students']['total'] else 'met_at_bus')
+    if not {'students', 'met_at_bus'} & set(changes) and a['people'] is not None and a['people'] != b['people']:
+        # Same counts, different riders or arrangements: say so without saying who or what.
+        changes.append('student_list' if a['people'][0] != b['people'][0] else 'student_details')
+    if not same_leg(a['before'], b['before']):
+        changes.append('roads_before')
+    return changes
+
+
 def _public(stop):
     return dict(seq=stop['seq'], name=stop['name'], time=stop['time'], students=stop['students'])
 
@@ -152,12 +166,7 @@ def diff(conn, active, header_old, run, cipher=None):
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == 'equal':
             for a, b in zip(old[i1:i2], new[j1:j2]):
-                changes = [field for field in ('time', 'students') if a[field] != b[field]]
-                if 'students' not in changes and a['people'] is not None and a['people'] != b['people']:
-                    # Same counts, different riders or arrangements: say so without saying who or what.
-                    changes.append('student_list' if a['people'][0] != b['people'][0] else 'student_details')
-                if not same_leg(a['before'], b['before']):
-                    changes.append('roads_before')
+                changes = stop_changes(a, b)
                 rows.append(dict(status='changed' if changes else 'same', changes=changes, old=_public(a),
                                  new=_public(b), roads_before=dict(old=a['before'], new=b['before'])
                                  if 'roads_before' in changes else None))

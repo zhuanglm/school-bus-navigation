@@ -294,3 +294,15 @@ class CrossFormatTest(unittest.TestCase):
                          ['ST. EXAMPLE SCHOOL (SCH)', 'UNKNOWN SCHOOL', 'OTHER SCHOOL (OTH)'])
         with Pdf(demo_busplanner_pdf()) as path:
             self.assertEqual(parse_preview(path)['runs'][0]['schools'], 'DEMO SCHOOL (SYN)')
+
+
+class StopChangeLabelTest(unittest.TestCase):
+    def side(self, met, total=7, time='8:44 AM'):
+        from backend.student_view import summary
+        return dict(time=time, students=summary([('JK', i < met) for i in range(total)]), people=None, before=[])
+
+    def test_same_riders_different_met_at_bus_is_labelled_as_such(self):
+        from backend.run_diff import stop_changes
+        self.assertEqual(stop_changes(self.side(0), self.side(2)), ['met_at_bus'])
+        self.assertEqual(stop_changes(self.side(0), self.side(0, total=8)), ['students'])
+        self.assertEqual(stop_changes(self.side(1), self.side(1)), [])
