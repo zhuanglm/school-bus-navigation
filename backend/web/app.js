@@ -52,7 +52,8 @@ const keyName=decision?'_decisionKey':'_saveKey';r[keyName]=r[keyName]||crypto.r
 try{const index=data.runs.indexOf(r),response=await fetch(`../api/jobs/${encodeURIComponent(currentJob.id)}/runs/${index}/save`,{method:'POST',headers:{'Content-Type':'application/json','X-Job-Token':currentJob.token,'Idempotency-Key':r[keyName]},body:JSON.stringify({body_group:r.vehicle.body_group,wheelchair_accessible:r.vehicle.wheelchair_accessible,decision,baseline_version_id:decision?r._diff.baseline_version_id:undefined})});
 if(response.status===401){location.href='login';return;}const body=await response.json();if(!response.ok)throw new Error(body.error);
 if(body.outcome==='NEEDS_DECISION'&&body.baseline_changed){r._decisionKey=null;r._saveKey=null;r._baselineChanged=true;r._diff=body.differences;if(!r._diff)r._saveMsg='baseline_gone';render();return;}  // never act on an unseen baseline
-if(body.outcome==='NEEDS_DECISION'){r._diff=body.differences;render();return;}
+if(body.outcome==='NEEDS_DECISION'){r._match='changed';r._diff=body.differences;render();return;}
+r._match=body.outcome==='KEPT'?'kept':body.outcome==='CREATED'?'saved':'same';
 if(body.outcome==='KEPT'&&body.content_state!=='DRAFT'){r._saveMsg='kept';r._diff=null;render();return;}
 if(body.outcome==='KEPT'){r._saved=body.version_id;r._diff=null;r._saveMsg='saved_RESTORED';render();return;}  // kept the earlier draft
 r._saved=body.version_id;r._frozen=body.content_state==='FROZEN';r._diff=null;r._saveMsg='saved_'+body.outcome;render();}
@@ -60,7 +61,7 @@ catch(error){msg.textContent=t(words[lang][error.message]?error.message:'save_fa
 if(r._diff){row.append(diffPanel(r,submit),msg);return row;}
 button.onclick=()=>submit(undefined,[button]);
 row.append(button,msg);return row;}
-const matchWords={zh:{NEW:'新线路 · 尚未保存',same:'已有线路 · 内容相同',changed:'已有线路 · 有变化，请选择保留或更新',checking:'正在比对已有线路…',failed:'比对失败，请重试',retry:'重新比对'},en:{NEW:'New route · not saved',same:'Existing route · same content',changed:'Existing route · changes found; keep or update',checking:'Comparing existing routes…',failed:'Comparison failed; retry',retry:'Retry comparison'},fr:{NEW:'Nouveau trajet · non enregistré',same:'Trajet existant · contenu identique',changed:'Trajet existant · modifications à examiner',checking:'Comparaison des trajets…',failed:'Échec de la comparaison',retry:'Réessayer'}};
+const matchWords={zh:{saved:'已保存草稿',kept:'已保留原有 · 本次未更新',NEW:'新线路 · 尚未保存',same:'已有线路 · 内容相同',changed:'已有线路 · 有变化，请选择保留或更新',checking:'正在比对已有线路…',failed:'比对失败，请重试',retry:'重新比对'},en:{saved:'Draft saved',kept:'Original kept · not updated',NEW:'New route · not saved',same:'Existing route · same content',changed:'Existing route · changes found; keep or update',checking:'Comparing existing routes…',failed:'Comparison failed; retry',retry:'Retry comparison'},fr:{saved:'Brouillon enregistré',kept:'Version conservée · non mise à jour',NEW:'Nouveau trajet · non enregistré',same:'Trajet existant · contenu identique',changed:'Trajet existant · modifications à examiner',checking:'Comparaison des trajets…',failed:'Échec de la comparaison',retry:'Réessayer'}};
 async function compareRun(r){
  const job=currentJob;if(!job||r.status==='parse_failed')return;
  r._matching=true;r._matchError=false;render();
