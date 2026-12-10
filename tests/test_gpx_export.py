@@ -96,6 +96,20 @@ class GpxShapeTest(unittest.TestCase):
         with self.assertRaisesRegex(gpx.Refused, 'invalid_coordinate'):
             gpx.build_gpx(data)
 
+    def test_invalid_schema_boundary_and_geometry_payloads_are_refused(self):
+        for raw in ([[180, 45.4], [-75.7, 45.4]],
+                    [[179.999999999, 45.4], [179.99, 45.4]],
+                    [[-75.7, 45.4], [-75.700000001, 45.4]]):
+            data = line(2)
+            data['legs'][0]['geometry_json'] = json.dumps(raw)
+            with self.assertRaises(gpx.Refused):
+                gpx.build_gpx(data)
+        for raw in ('{broken', '{"bad": "shape"}'):
+            data = line(2)
+            data['legs'][0]['geometry_json'] = raw
+            with self.assertRaisesRegex(gpx.Refused, 'invalid_leg_geometry: stop 1 -> 2'):
+                gpx.build_gpx(data)
+
     def test_rounding_differences_between_legs_are_joined(self):
         data = line(3); g = json.loads(data['legs'][1]['geometry_json']); g[0][0] += 1e-9
         data['legs'][1]['geometry_json'] = json.dumps(g)
