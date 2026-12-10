@@ -82,8 +82,11 @@ def snapshot(db_path, dest):
         revision = dst.execute('SELECT version_num FROM alembic_version').fetchone()[0]
         versions = set()
         for table, column in (('version_students', 'enc_payload'), ('version_student_notes', 'enc_note'),
+                              ('version_run_notes', 'enc_note'),
                               ('parse_results', 'enc_payload'), ('manual_edits', 'enc_before'),
                               ('manual_edits', 'enc_after')):
+            if not dst.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                continue  # a table added by a later migration than this database's
             versions.update(r[0] for r in dst.execute(
                 f'SELECT DISTINCT key_version FROM {table} WHERE {column} IS NOT NULL') if r[0] is not None)
         sqlite_version = dst.execute('select sqlite_version()').fetchone()[0]

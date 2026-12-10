@@ -31,11 +31,11 @@ class SchemaTest(StorageCase, unittest.TestCase):
         with write_tx(self.engine) as conn:
             return conn.execute(stmt)
 
-    def test_migration_builds_34_tables_and_round_trips(self):
+    def test_migration_builds_35_tables_and_round_trips(self):
         with self.engine.connect() as conn:
             names = {r[0] for r in conn.exec_driver_sql("select name from sqlite_master where type='table'")}
         self.assertEqual(names - {'alembic_version'}, set(metadata.tables))
-        self.assertEqual(len(metadata.tables), 34)
+        self.assertEqual(len(metadata.tables), 35)
         self.assertTrue(schema_state(self.engine, self.url)['at_head'])
         command.downgrade(alembic_config(self.url), 'base')
         command.upgrade(alembic_config(self.url), 'head')

@@ -16,7 +16,7 @@ from .db.schema import (areas, audit_log, authority_operators, conflicts, idempo
                         parse_results, point_candidates, point_decisions, processing_jobs, school_years, schools, source_files,
                         transport_authorities, trip_grants, trip_versions, trips, upload_runs, users,
                         version_dates, version_moves, version_points, version_schools, version_segments,
-                        version_steps, version_stops, version_student_notes, version_students)
+                        version_run_notes, version_steps, version_stops, version_student_notes, version_students)
 
 ADAPTER, ADAPTER_VERSION = 'voyago', 'v35-dev-1'
 BODY_GROUPS = ('MINIVAN', 'MINIBUS', 'BIG_YELLOW', 'UNKNOWN')
@@ -400,6 +400,7 @@ def _receipt(conn, version, run_row, outcome):
 
 def _write_content(conn, cipher, version, authority, run, parsed):
     stop_ids, move_ids, school_ids = {}, {}, {}
+    _write_run_notes(conn, cipher, version, run.get('comments'))
 
     def school(code):
         code = _normal(code)
@@ -540,6 +541,24 @@ def _write_student(conn, cipher, version, stop_id, seq, student, school_id):
         conn.execute(version_student_notes.insert().values(id=nid, version_id=version, student_id=sid,
                                                            enc_note=note_blob, key_version=nkv,
                                                            suggested_category=category))
+
+
+def _write_run_notes(conn, cipher, version, comments):
+    """Run-level comments (BusPlanner "Comment 1"): free text that may name a student, so encrypted (PRD 11)."""
+    if not comments:
+        return
+    nid = new_id()
+    blob, kv = cipher.encrypt_json(dict(comments=list(comments)),
+                                   cipher.context('version_run_notes', 'enc_note', nid, version))
+    conn.execute(version_run_notes.insert().values(id=nid, version_id=version, enc_note=blob, key_version=kv))
+
+
+def run_notes(conn, cipher, version_id):
+    row = conn.execute(select(version_run_notes).where(version_run_notes.c.version_id == version_id)).first()
+    if row is None:
+        return []
+    return cipher.decrypt_json(row.enc_note, cipher.context('version_run_notes', 'enc_note', row.id,
+                                                            version_id)).get('comments') or []
 
 
 # --- Authorisation and reads ------------------------------------------------------

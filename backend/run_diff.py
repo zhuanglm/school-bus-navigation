@@ -140,6 +140,12 @@ def diff(conn, active, header_old, run, cipher=None):
             rows.append(dict(status='added', changes=[], old=None, new=_public(b)))
     header = [dict(field=f, old=header_old.get(f), new=run.get(f)) for f in HEADER_FIELDS
               if (header_old.get(f) or None) != (run.get(f) or None)]
+    if cipher is not None:
+        # Run comments may name a student: compared here, only the counts leave the server (PRD 11).
+        from .store import run_notes
+        before, after = run_notes(conn, cipher, active.id), list(run.get('comments') or [])
+        if before != after:
+            header.append(dict(field='run_notes', old=len(before), new=len(after), hidden=True))
     counts = {k: sum(1 for r in rows if r['status'] == k) for k in ('same', 'changed', 'added', 'removed')}
     return dict(active_version_id=active.id, active_version_no=active.version_no, header=header, stops=rows,
                 counts=counts), pairs

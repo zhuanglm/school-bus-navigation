@@ -41,6 +41,9 @@ def redact_result(result):
         return result
     out = copy.deepcopy(result)
     for run in out.get('runs') or []:
+        # Run-level comments are free text that may name a student: the browser gets the count only.
+        if 'comments' in run:
+            run['comment_count'] = len(run.pop('comments') or [])
         for stop in run.get('stops') or []:
             stop['student_summary'] = parsed_summary(stop.get('students'))
             stop.pop('students', None)

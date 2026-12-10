@@ -18,7 +18,7 @@ from .db import new_id, utcnow, write_tx
 from .db.schema import (audit_log, authority_operators, conflicts, nav_ready_segments, point_candidates,
                         point_decisions, processing_jobs, transport_authorities, trip_grants, trip_versions, trips,
                         vehicle_routing_profiles, version_dates, version_moves, version_points, version_schools,
-                        version_segments, version_steps, version_stops, version_student_notes, version_students)
+                        version_run_notes, version_segments, version_steps, version_stops, version_student_notes, version_students)
 from .store import StoreError, _audit, _conflict, _idem, _readable, _remember, canonical_hash, request_hash, user_id
 from .store import CARRIED
 from prototype.road_geometry import meters
@@ -417,4 +417,9 @@ def _copy(conn, cipher, actor, src):
         conn.execute(version_student_notes.insert().values(dict(n._mapping, id=nid, version_id=vid,
                                                                 student_id=students[n.student_id], enc_note=blob,
                                                                 key_version=kv)))
+    for n in conn.execute(select(version_run_notes).where(version_run_notes.c.version_id == src.id)):
+        nid = new_id()
+        blob, kv = cipher.reencrypt(n.enc_note, cipher.context('version_run_notes', 'enc_note', n.id, src.id),
+                                    cipher.context('version_run_notes', 'enc_note', nid, vid))
+        conn.execute(version_run_notes.insert().values(id=nid, version_id=vid, enc_note=blob, key_version=kv))
     return vid

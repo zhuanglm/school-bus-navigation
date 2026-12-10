@@ -1,4 +1,4 @@
-"""First-release persistence schema (docs/PERSISTENCE-PLAN.md, 32 tables; 0003 adds location_library, 0004 parser_configs).
+"""First-release persistence schema (docs/PERSISTENCE-PLAN.md, 32 tables; 0003 adds location_library, 0004 parser_configs and version_run_notes).
 
 Written with SQLAlchemy Core only so the same metadata can later target
 PostgreSQL. Identifiers are application generated UUIDv7 text, timestamps are
@@ -497,5 +497,14 @@ parser_configs = Table(
 Index('ux_parser_configs_enabled', parser_configs.c.format_id, unique=True,
       sqlite_where=text("state = 'ENABLED'"), postgresql_where=text("state = 'ENABLED'"))
 
-TABLE_COUNT = 34
+# Run-level comments in the route book (for example BusPlanner "Comment 1"). Free text that may
+# name a student or a medical need, so it is stored encrypted like student notes (PRD 11) and
+# reaches the browser only as a count until display is authorised.
+version_run_notes = Table(
+    'version_run_notes', metadata, pk(),
+    fk('version_id', 'trip_versions.id', ondelete='CASCADE'),
+    Column('enc_note', LargeBinary, nullable=False), Column('key_version', Integer, nullable=False),
+    UniqueConstraint('version_id'))
+
+TABLE_COUNT = 35
 assert len(metadata.tables) == TABLE_COUNT, sorted(metadata.tables)

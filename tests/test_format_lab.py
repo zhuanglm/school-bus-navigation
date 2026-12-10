@@ -93,8 +93,9 @@ class FormatLabTest(StorageCase, unittest.TestCase):
         config = self.imported(BUSPLANNER.replace('title: BusPlanner Run Directions Report', 'title: edited'))
         trial = self.trial(config['id'], demo_busplanner_pdf())
         body = json.dumps(trial)
-        for name in ('Example, Fictional', 'Sample, Person', 'Another, Example'):
-            self.assertNotIn(name, body)
+        for text in ('Example, Fictional', 'Sample, Person', 'Another, Example', 'FICTIONAL COMMENT'):
+            self.assertNotIn(text, body)
+        self.assertEqual(trial['result']['runs'][0]['comment_count'], 1)
         self.assertTrue(trial['detected'])
         self.assertEqual(trial['conflicts'], [])
         self.assertEqual(trial['compare']['changed'], 0)       # same rules as the built-in it would replace

@@ -414,7 +414,7 @@ def _when(w, ln, c):
 
 # Trace kinds whose text may hold a student's name or note, or something unrecognised:
 # the trace shows their shape only (letters masked), never the text.
-MASKED = {'student', 'note', 'orphan', 'unclassified', 'pre_run', 'dropped'}
+MASKED = {'student', 'note', 'orphan', 'unclassified', 'pre_run', 'dropped', 'line:run_note'}
 MAX_TRACE = 3000
 
 
@@ -470,6 +470,7 @@ def _parse_line(doc, st, cfg, pn, ln):
         elif do == 'run' and 'append_to' in rule:
             vals = _captures(rule, t, groups, strip=True)
             run.setdefault(rule['append_to'], []).append(' '.join(str(v) for v in vals.values() if v is not None))
+            return 'line:run_note'   # free text that may name a student: masked in the trace
         elif do == 'run':
             run.update(_captures(rule, t, groups, strip=False))
         return 'line:' + do

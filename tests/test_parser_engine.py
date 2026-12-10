@@ -167,6 +167,15 @@ class BusPlannerTest(unittest.TestCase):
         kinds = {t['kind'] for t in trace}
         self.assertTrue({'student', 'stop', 'move', 'dropped', 'extra_time', 'line:start_run'} <= kinds)
         self.assertNotIn('synthetic', text)   # the footer's file path is masked too
+        self.assertNotIn('FICTIONAL COMMENT', text)   # Run comments may name a student
+        self.assertIn('line:run_note', kinds)
+
+    def test_browser_copy_has_comment_count_not_text(self):
+        from backend.student_view import redact_result
+        with Pdf(demo_busplanner_pdf()) as path:
+            result = redact_result(parse_preview(path))
+        self.assertNotIn('FICTIONAL COMMENT', json.dumps(result))
+        self.assertEqual(result['runs'][0]['comment_count'], 1)
 
 
 class ConfigCheckTest(unittest.TestCase):

@@ -881,6 +881,34 @@ class RouteUpdateTest(RegressionCase, unittest.TestCase):
         self.assertEqual(changed['new']['students'], dict(total=2, met_at_bus=dict(JK=2, SK=0, OTHER=0)))
         self.assertNotIn('Fictional', json.dumps(shown))       # counts only, never names
 
+    def test_run_comment_change_is_listed_and_stored_encrypted_without_its_text(self):
+        secret = 'FICTIONAL PERSON NEEDS EPIPEN'
+        r = self.upload('job-c', 'c1', extra=dict(comments=[secret]))
+        self.assertEqual(r['outcome'], 'NEEDS_DECISION')
+        self.assertEqual(r['differences']['header'], [dict(field='run_notes', old=0, new=1, hidden=True)])
+        self.assertNotIn(secret, json.dumps(r))
+        updated = self.upload('job-c', 'c2', extra=dict(comments=[secret]), decision='UPDATE')
+        draft = updated['version_id']
+        from backend.db.schema import version_run_notes
+        from backend.store import run_notes
+        with self.engine.connect() as conn:
+            row = conn.execute(select(version_run_notes).where(version_run_notes.c.version_id == draft)).one()
+            self.assertNotIn(secret.encode(), row.enc_note)
+            self.assertEqual(run_notes(conn, self.cipher, draft), [secret])
+        self.assertNotIn(secret, json.dumps(version_view(self.engine, 'tester', draft)))
+        # Same comment against the draft that holds it: no difference; a changed one is flagged again.
+        again = self.upload('job-d', 'd1', extra=dict(comments=[secret]), compare_only=True)
+        self.assertNotIn('run_notes', [h['field'] for h in (again.get('differences') or {}).get('header', [])])
+
+    def test_revision_keeps_run_comments(self):
+        from backend.approval import create_revision
+        from backend.store import _write_run_notes, run_notes
+        with write_tx(self.engine) as conn:
+            _write_run_notes(conn, self.cipher, self.version, ['FICTIONAL COMMENT'])
+        revision = create_revision(self.engine, self.cipher, 'tester', self.version, 'rev')['version_id']
+        with self.engine.connect() as conn:
+            self.assertEqual(run_notes(conn, self.cipher, revision), ['FICTIONAL COMMENT'])
+
     def test_same_count_but_different_riders_is_flagged_without_saying_who(self):
         base = self.upload('job-2', 'b', names2=['Example, Fictional'])          # baseline rider
         made = self.upload('job-2', 'b2', names2=['Example, Fictional'], decision='UPDATE')

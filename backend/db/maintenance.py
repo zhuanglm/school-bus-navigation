@@ -4,11 +4,13 @@ import json
 from sqlalchemy import select
 
 from . import key_rotation, new_id, utcnow, write_tx
-from .schema import audit_log, manual_edits, parse_results, version_student_notes, version_students
+from .schema import (audit_log, manual_edits, parse_results, version_run_notes, version_student_notes,
+                     version_students)
 
 # (table, ciphertext column, scope column used in the encryption context)
 CIPHER_COLUMNS = ((version_students, 'enc_payload', 'version_id'),
                   (version_student_notes, 'enc_note', 'version_id'),
+                  (version_run_notes, 'enc_note', 'version_id'),
                   (parse_results, 'enc_payload', 'source_file_id'),
                   (manual_edits, 'enc_before', 'version_id'),
                   (manual_edits, 'enc_after', 'version_id'))
