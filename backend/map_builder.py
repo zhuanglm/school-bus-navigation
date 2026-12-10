@@ -18,7 +18,7 @@ def norm(value):
 
 class RoadMap:
     def __init__(self,folder):
-        self.nodes={};self.roads=collections.defaultdict(set);self.edges=collections.defaultdict(list);self.known={};self.context=[];self.addresses=[];self.schools=[];self.service_roads=set();self.service_subtypes={};self.service_oneway=set();self.way_roads={};self.edge_sources={};self.access_aliases={};self.road_cache={};self.comparison_reverse=None;self.access_groups={};self.reference_access_way=None;self.snapshot_sources=[]
+        self.nodes={};self.roads=collections.defaultdict(set);self.edges=collections.defaultdict(list);self.known={};self.context=[];self.addresses=[];self.schools=[];self.service_roads=set();self.service_subtypes={};self.way_access={};self.service_oneway=set();self.way_roads={};self.edge_sources={};self.access_aliases={};self.road_cache={};self.comparison_reverse=None;self.access_groups={};self.reference_access_way=None;self.snapshot_sources=[]
         elements={}
         # Preserve the full feasibility road snapshot, including unnamed service ways.
         # Later area data replaces matching OSM objects, not the entire old coverage.
@@ -48,6 +48,7 @@ class RoadMap:
             # Anonymous ways remain real directed roads, not straight-line connectors.
             name=norm(tags.get('name','')) or '__OSM_WAY_'+str(w['id'])
             self.way_roads[w['id']]=name
+            if tags.get('access'):self.way_access[name]=tags['access']
             if tags.get('highway')=='service':
                 self.service_roads.add(name);self.service_subtypes[name]=tags.get('service','')
                 if tags.get('oneway') in {'yes','1','true','-1'}:self.service_oneway.add(name)
@@ -594,25 +595,45 @@ class RoadMap:
 
     JUNCTION_LINK_MAX_M=30
 
+    # service=* values that are never part of a public junction, and access=* values that close a way to a bus.
+    JUNCTION_LINK_SERVICE_SKIP={'parking_aisle','driveway','drive-through','alley','emergency_access'}
+    JUNCTION_LINK_ACCESS_SKIP={'private','no','customers','destination','delivery','permit'}
+
     def is_junction_link(self,name):
-        # Service ways (driveways, school loops, parking) are never part of a public junction.
-        return name.startswith('__OSM_WAY_') and name not in self.service_roads
+        """An unnamed way that may serve as a junction link (where it may be used is decided in junction_links).
+
+        highway=service alone is not a reason to exclude it: OSM tags many links across a median as plain
+        service (ISA.101: way 522770356, 10.9 m). Parking aisles, driveways, drive-throughs, alleys and
+        emergency access are excluded by their service=* value, and private or restricted ways by access=*.
+        """
+        if not name.startswith('__OSM_WAY_'):return False
+        if name in self.service_roads and self.service_subtypes.get(name) in self.JUNCTION_LINK_SERVICE_SKIP:return False
+        return self.way_access.get(name) not in self.JUNCTION_LINK_ACCESS_SKIP
 
     def junction_links(self):
-        """Short unnamed connectors between two named roads: node -> [(far node, length, edges)].
+        """Short unnamed connectors between two named public roads: node -> [(far node, length, edges)].
 
         OSM often draws a turn as a few metres of unnamed way (a slip or the link across a median) between
         the two named roads. The route book names only the roads, so the link is treated as part of the
-        junction: at most JUNCTION_LINK_MAX_M, unnamed, not a service way, directed edges
-        only (one-way still applies), and only between nodes of named roads.
+        junction when all of these hold:
+        - at most JUNCTION_LINK_MAX_M in total, directed edges only (one-way still applies);
+        - every way of it passes is_junction_link (not a parking aisle, driveway, private way...);
+        - both ends are on named public roads: not unnamed, not service, not a school access road;
+        - it is a pure connector: no other road leaves from its inner nodes, so a campus loop or a parking
+          lot that happens to join two roads is never one.
         """
         if getattr(self,'_junction_links',None) is not None:return self._junction_links
-        named=set()
+        public=set()
         for name,nodes in self.roads.items():
-            if not name.startswith('__OSM_WAY_'):named|=nodes
+            if not name.startswith('__') and name not in self.service_roads:public|=nodes
+        joined=set()   # nodes where any other road (named, service, school access...) touches
+        for name,nodes in self.roads.items():
+            if not self.is_junction_link(name):joined|=nodes
+        def pure(node):
+            return node not in joined and all(self.is_junction_link(name) for _,_,name,_ in self.edges.get(node,[]))
         out=collections.defaultdict(list)
         for start in list(self.edges):
-            if start not in named:continue
+            if start not in public:continue
             todo=[(start,0.0,[])]
             while todo:
                 node,length,chain=todo.pop()
@@ -620,8 +641,8 @@ class RoadMap:
                     if not self.is_junction_link(name) or length+dist>self.JUNCTION_LINK_MAX_M:continue
                     if any(e[0]==nxt for e in chain) or nxt==start:continue
                     step=chain+[(node,nxt,dist,name,coords)]
-                    if nxt in named:out[start].append((nxt,length+dist,step))
-                    else:todo.append((nxt,length+dist,step))
+                    if nxt in public:out[start].append((nxt,length+dist,step))
+                    elif pure(nxt):todo.append((nxt,length+dist,step))
         self._junction_links=dict(out)
         return self._junction_links
 

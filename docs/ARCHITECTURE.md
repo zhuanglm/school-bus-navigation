@@ -417,7 +417,7 @@ DIR 用来在多条可走的路之间选对的那条。如果按路书道路顺�
 
 ### 5.2.1c 路口的无名连接段（2026-12-10）
 
-OSM 常把转弯画成两条有名道路之间几米长的无名路段（例如分隔车道之间穿过中央隔离带的连接段）。路书只写道路名，所以按名字找路时这段被排除，路线只能绕到另一侧再回来，左转被判成右转（ISA.101 第 6 步，TERRY FOX DR 转 OLD SECOND LINE RD，连接段约 10.9 米）。`RoadMap.junction_links`：起止都在有名道路节点上、总长 ≤30 米、无名、非 service（车道、校内环路、停车场不算）的有向路段链，视为路口的一部分，只能用于从路书一条路换到下一条路（`ordered_path(..., links=)`）。单向照常遵守；转向仍从连接段之前那条路的方向算；逐道路距离把连接段长度算入前一条路（`fold_links`）；诊断（`explain_leg`、`stage_reach`）用同一规则。转向和 DIR 检查本身不放宽。
+OSM 常把转弯画成两条有名道路之间几米长的无名路段（例如分隔车道之间穿过中央隔离带的连接段）。路书只写道路名，所以按名字找路时这段被排除，路线只能绕到另一侧再回来，左转被判成右转（ISA.101 第 6 步，TERRY FOX DR 转 OLD SECOND LINE RD，连接段约 10.9 米）。`RoadMap.junction_links`：起止都在有名公共道路（非 service、非学校入口路）节点上、总长 ≤30 米、无名、中间节点没有别的道路接入的有向路段链。`highway=service` 本身不排除（ISA.101 的连接段 OSM 522770356 就是无子类型的 service）；排除 `service=parking_aisle／driveway／drive-through／alley／emergency_access` 和 `access=private／no／customers／destination／delivery／permit`，视为路口的一部分，只能用于从路书一条路换到下一条路（`ordered_path(..., links=)`）。单向照常遵守；转向仍从连接段之前那条路的方向算；逐道路距离把连接段长度算入前一条路（`fold_links`）；诊断（`explain_leg`、`stage_reach`）用同一规则。转向和 DIR 检查本身不放宽。
 
 ### 5.2.1b 路书走不通时用导航补齐（产品负责人 2026-12-09 决定）
 

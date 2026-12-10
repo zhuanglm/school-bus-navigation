@@ -15,8 +15,8 @@ class InferenceTests(unittest.TestCase):
     @staticmethod
     def node(i,x,y):return dict(type='node',id=i,lon=x,lat=y)
     @staticmethod
-    def way(i,nodes,name=None,highway='residential',oneway=None):
-        tags={'highway':highway}
+    def way(i,nodes,name=None,highway='residential',oneway=None,**extra):
+        tags={'highway':highway,**extra}
         if name:tags['name']=name
         if oneway:tags['oneway']=oneway
         return dict(type='way',id=i,nodes=nodes,tags=tags)
@@ -190,13 +190,15 @@ class InferenceTests(unittest.TestCase):
         moves[0]['dist_m']=1
         self.assertIsNone(road.school_approach_prefix(1,moves))
 
-    def junction_link_map(self):
+    def junction_link_map(self,**link):
         # A divided road: TERRY FOX northbound 1-2-5, southbound 5-3. OLD SECOND leaves from 3 to the north-west.
-        # The left turn from the northbound side is a ~9 m unnamed link 2-3 across the median.
+        # The left turn from the northbound side is a ~9 m unnamed link 2-3 across the median, tagged as in
+        # OSM at the real junction (way 522770356): highway=service and nothing else.
+        link=link or dict(highway='service')
         return self.make_map([self.node(1,-76.0,45.0),self.node(2,-75.999,45.0007),self.node(5,-75.998,45.0014),
                               self.node(3,-75.99908,45.00076),self.node(4,-76.0,45.0015),
                               self.way(10,[1,2,5],'Terry Fox Drive',oneway='yes'),self.way(11,[5,3],'Terry Fox Drive',oneway='yes'),
-                              self.way(12,[3,4],'Old Second Line Road'),self.way(13,[2,3],highway='tertiary')])
+                              self.way(12,[3,4],'Old Second Line Road'),self.way(13,[2,3],**link)])
 
     def test_short_unnamed_link_is_part_of_the_junction(self):
         road=self.junction_link_map()
@@ -216,15 +218,26 @@ class InferenceTests(unittest.TestCase):
         self.assertEqual([(m['problem'],m['road']) for m in diagnosis['mismatches']],[('turn','OLD SECOND LINE RD')])
         self.assertGreater(diagnosis['mismatches'][0]['turn_deg'],0)
 
-    def test_links_never_include_service_ways_or_long_ways(self):
+    def test_links_exclude_parking_driveways_private_ways_and_campus_roads(self):
+        for tags in [dict(highway='service',service='parking_aisle'),dict(highway='service',service='driveway'),
+                     dict(highway='service',service='drive-through'),dict(highway='service',access='private'),
+                     dict(highway='tertiary',access='no')]:
+            self.assertEqual(self.junction_link_map(**tags).junction_links(),{},tags)
+        self.assertNotEqual(self.junction_link_map(highway='tertiary').junction_links(),{})
+        # A short service way whose inner node is joined by a campus road is a campus entrance, not a link.
         road=self.make_map([self.node(1,-76.0,45.0),self.node(2,-75.999,45.0),self.node(3,-75.999,45.0002),self.node(4,-75.999,45.001),
-                            self.node(6,-75.9985,45.0),
+                            self.node(5,-75.99905,45.0001),self.node(6,-75.998,45.0001),
                             self.way(10,[1,2],'First Road'),self.way(11,[3,4],'Second Road'),
-                            self.way(12,[2,3],highway='service'),self.way(13,[2,6],highway='tertiary')])
-        self.assertEqual(road.junction_links(),{})                            # a driveway, and a link to no named road
-        road2=self.make_map([self.node(1,-76.0,45.0),self.node(2,-75.999,45.0),self.node(3,-75.999,45.0004),self.node(4,-75.999,45.001),
-                             self.way(10,[1,2],'First Road'),self.way(11,[3,4],'Second Road'),self.way(12,[2,3],highway='tertiary')])
-        self.assertEqual(road2.junction_links(),{})                           # 44 m is a road, not a junction link
+                            self.way(12,[2,5,3],highway='service'),self.way(13,[5,6],highway='service',service='parking_aisle')])
+        self.assertEqual(road.junction_links(),{})
+        # Ends must be named public roads: a link to an unnamed or service way is not a junction link.
+        road=self.make_map([self.node(1,-76.0,45.0),self.node(2,-75.999,45.0),self.node(6,-75.9985,45.0),
+                            self.way(10,[1,2],'First Road'),self.way(13,[2,6],highway='service')])
+        self.assertEqual(road.junction_links(),{})
+        # 44 m is a road, not a junction link.
+        road=self.make_map([self.node(1,-76.0,45.0),self.node(2,-75.999,45.0),self.node(3,-75.999,45.0004),self.node(4,-75.999,45.001),
+                            self.way(10,[1,2],'First Road'),self.way(11,[3,4],'Second Road'),self.way(12,[2,3],highway='service')])
+        self.assertEqual(road.junction_links(),{})
 
     def whole_school_approach_case(self,extra=35,wrong_turn=False):
         school=self.node(9,-75.9996,44.9989);school['tags']={'amenity':'school','name':'Example School'}
