@@ -445,8 +445,38 @@ def parse(path, cfg, trace=None):
             for ln in dropped or ():
                 note(pn, ln, 'dropped')
     _finish(doc, cfg)
+    fill_school_codes(doc)
     doc['generated'] = sorted(doc['generated'])
     return doc
+
+
+_SCHOOL = re.compile(r'^(.*?)\s*\(([A-Z0-9]{2,6})\)$')
+
+
+def fill_school_codes(doc):
+    """Add the school code to a Run's school when only the file header prints it.
+
+    BusPlanner's Run line says 'ST. EXAMPLE SCHOOL' while its header says 'ST. EXAMPLE SCHOOL (SCH)';
+    Voyago prints the code in both. Without this the same Run reads as a different school, and the
+    saved version is linked to no school. Only exact name matches are filled; anything else is left as printed.
+    """
+    codes = {}
+    for part in (doc['header'].get('schools') or '').split(','):
+        m = _SCHOOL.match(part.strip())
+        if m:
+            codes.setdefault(' '.join(m.group(1).upper().split()), set()).add(m.group(2))
+    for run in doc['runs']:
+        names = [p.strip() for p in (run.get('schools') or '').split(',')]
+        if not run.get('schools') or any(_SCHOOL.match(n) for n in names):
+            continue
+        filled = []
+        for name in names:
+            found = codes.get(' '.join(name.upper().split()), set())
+            if len(found) != 1:
+                break
+            filled.append(f'{name} ({next(iter(found))})')
+        else:
+            run['schools'] = ', '.join(filled)
 
 
 def _parse_line(doc, st, cfg, pn, ln):

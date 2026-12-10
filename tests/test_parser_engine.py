@@ -267,3 +267,30 @@ class EnabledConfigTest(StorageCase, unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CrossFormatTest(unittest.TestCase):
+    """The same Run printed by Voyago and by BusPlanner must not read as a different route."""
+
+    def test_distances_agree_within_each_formats_rounding(self):
+        from backend.run_diff import _same_distance, same_leg
+        self.assertTrue(_same_distance('388.72 m', '0.39 km'))
+        self.assertTrue(_same_distance('1.16 km', '1.16 km'))
+        self.assertTrue(_same_distance('46.78 m', '0.05 km'))
+        self.assertTrue(_same_distance('0 m', '0 km'))
+        self.assertFalse(_same_distance('388.72 m', '0.41 km'))
+        self.assertFalse(_same_distance('229.1 m', '142.63 m'))
+        leg = lambda d: [dict(action='LEFT', road='EXAMPLE RD', dir='SW', dist=d)]  # noqa: E731
+        self.assertTrue(same_leg(leg('229.1 m'), leg('0.23 km')))
+        self.assertFalse(same_leg(leg('229.1 m'), leg('0.23 km') + leg('0.10 km')))
+        self.assertFalse(same_leg(leg('229.1 m'), [dict(leg('0.23 km')[0], dir='NE')]))
+
+    def test_run_school_gets_the_code_the_header_prints(self):
+        doc = dict(header=dict(schools='ST. EXAMPLE SCHOOL (SCH) , OTHER SCHOOL (OTH)'),
+                   runs=[dict(schools='ST. EXAMPLE SCHOOL'), dict(schools='UNKNOWN SCHOOL'),
+                         dict(schools='OTHER SCHOOL (OTH)')])
+        engine.fill_school_codes(doc)
+        self.assertEqual([r['schools'] for r in doc['runs']],
+                         ['ST. EXAMPLE SCHOOL (SCH)', 'UNKNOWN SCHOOL', 'OTHER SCHOOL (OTH)'])
+        with Pdf(demo_busplanner_pdf()) as path:
+            self.assertEqual(parse_preview(path)['runs'][0]['schools'], 'DEMO SCHOOL (SYN)')

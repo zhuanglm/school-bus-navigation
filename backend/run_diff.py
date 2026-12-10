@@ -23,6 +23,35 @@ def _move(action, road, direction, dist):
                 dir=(direction or '').strip().upper(), dist=(dist or '').strip())
 
 
+def _metres(dist):
+    """A printed distance as (metres, rounding half-unit), or None. '0.39 km' -> (390, 5); '388.72 m' -> (388.72, 0.005)."""
+    m = re.fullmatch(r'([\d.]+)\s*(m|km)', (dist or '').strip().lower())
+    if not m:
+        return None
+    try:
+        value = float(m.group(1))
+    except ValueError:
+        return None
+    scale = 1000 if m.group(2) == 'km' else 1
+    decimals = len(m.group(1).split('.')[1]) if '.' in m.group(1) else 0
+    return value * scale, 0.5 * 10 ** -decimals * scale
+
+
+def _same_distance(a, b):
+    # Formats print the same distance differently (Voyago '388.72 m', BusPlanner '0.39 km'):
+    # equal when they agree within what each one's rounding allows.
+    if a == b:
+        return True
+    ma, mb = _metres(a), _metres(b)
+    return bool(ma and mb) and abs(ma[0] - mb[0]) <= ma[1] + mb[1] + 1e-6
+
+
+def same_leg(a, b):
+    return len(a) == len(b) and all(
+        x['action'] == y['action'] and x['road'] == y['road'] and x['dir'] == y['dir']
+        and _same_distance(x['dist'], y['dist']) for x, y in zip(a, b))
+
+
 def _shape(stops, legs):
     """Per stop: identity, time, students and the moves that lead to it (before) and away from it (after)."""
     out = []
@@ -127,12 +156,12 @@ def diff(conn, active, header_old, run, cipher=None):
                 if 'students' not in changes and a['people'] is not None and a['people'] != b['people']:
                     # Same counts, different riders or arrangements: say so without saying who or what.
                     changes.append('student_list' if a['people'][0] != b['people'][0] else 'student_details')
-                if a['before'] != b['before']:
+                if not same_leg(a['before'], b['before']):
                     changes.append('roads_before')
                 rows.append(dict(status='changed' if changes else 'same', changes=changes, old=_public(a),
                                  new=_public(b), roads_before=dict(old=a['before'], new=b['before'])
                                  if 'roads_before' in changes else None))
-                pairs.append((a, b, a['before'] == b['before'] and a['after'] == b['after']))
+                pairs.append((a, b, same_leg(a['before'], b['before']) and same_leg(a['after'], b['after'])))
             continue
         for a in old[i1:i2]:
             rows.append(dict(status='removed', changes=[], old=_public(a), new=None))
