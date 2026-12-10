@@ -555,7 +555,8 @@ def _write_point(conn, version, stop, stop_id, step_seq):
         _conflict(conn, version, 'POINT', point, 'MULTI_CANDIDATE', candidates=len(plan))
     if not plan:
         _conflict(conn, version, 'POINT', point, 'UNLOCATED', reason=location.get('reason') or status,
-                  **({'roads': location['roads']} if location.get('roads') else {}))
+                  **({'roads': location['roads']} if location.get('roads') else {}),
+                  **({'inference_error': location['inference_error']} if location.get('inference_error') else {}))
     return point
 
 

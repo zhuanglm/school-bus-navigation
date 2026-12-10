@@ -995,17 +995,31 @@ class RoadMap:
                 if len(line)>1:paths.append(dict(coordinates=line,distance_m=round(length,1),from_candidate=from_label,to_candidate=to_label,status='unconfirmed_alternative'))
         return paths[:16]
 
+    INFER_REASONS={'address_or_school_needs_location','road_not_in_local_map','intersection_not_found'}
+
+    def arrival_road(self,steps,index):
+        """The mapped road of the route-book move just before the stop (else just after it)."""
+        before=[s for s in steps[:index] if s['kind']=='move'][-1:]
+        after=[s for s in steps[index+1:] if s['kind']=='move'][:1]
+        for move in before+after:
+            road=self.road(move.get('road',''))
+            if road and not road.startswith('__SCHOOL_ACCESS_'):return road
+        return None
+
     def infer_missing_stops(self,run,positions):
         stops=run['stops'];steps=run['steps']
         # Only original locally matched anchors are used, avoiding unbounded error accumulation.
         anchors={stop['seq'] for stop in stops if 'node' in stop['map']}
         for index,stop in enumerate(stops):
             if 'node' in stop['map'] or stop['map']['status']=='ambiguous':continue
-            if stop['map'].get('reason')!='address_or_school_needs_location' and stop['map']['status'] not in {'address_candidate','school_access_pending','map_reference_only'}:continue
-            # A missing road or unrecognised school access is not invented by distance alone.
+            if stop['map'].get('reason') not in self.INFER_REASONS and stop['map']['status'] not in {'address_candidate','school_access_pending','map_reference_only'}:continue
+            # The road the stop is on: the school access road, the address street, or else the route-book road
+            # the bus arrives on (an intersection whose cross street the map does not have or name the same way).
+            # A stop is never placed on a road the map does not have.
             match=re.match(r'^(\d+[A-Z]?)\s+(.+?)(?:\s*\(|$)',stop['name'],re.I)
-            expected_road=stop['map'].get('access_road') or (self.road(match.group(2)) if match else None)
-            if not expected_road:continue
+            expected_road=stop['map'].get('access_road') or (self.road(match.group(2)) if match else None) or self.arrival_road(steps,positions[stop['seq']])
+            if not expected_road:
+                stop['map']['inference_error']='route_book_road_not_in_map';continue
             candidates=[]
             options=[]
             if index>0 and stops[index-1]['seq'] in anchors:
@@ -1023,7 +1037,10 @@ class RoadMap:
             if len(unique)>1:
                 reference=stop['map'].get('reference_coordinates') or stop['map'].get('building_coordinates') or stop['map'].get('coordinates')
                 stop['map'].update(status='ambiguous',reason='distance_inference_disagrees',candidates=[c['coordinates'] for c in unique],inference_candidates=candidates,location_comparison=dict(state='route_book_ambiguous',reference_coordinates=reference,route_book_candidates=[c['coordinates'] for c in unique],policy='route_book_is_plan_authority'));continue
-            if not unique:continue
+            if not options:
+                stop['map']['inference_error']='no_located_neighbour';continue
+            if not unique:
+                stop['map']['inference_error']='route_book_distance_not_on_map';continue
             chosen=unique[0];attached=self.attach(chosen['coordinates'],expected_road,max_offset=1)
             if attached:
                 node,point,_=attached

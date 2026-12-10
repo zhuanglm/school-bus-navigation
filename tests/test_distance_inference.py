@@ -43,6 +43,31 @@ class InferenceTests(unittest.TestCase):
         self.assertIn('coordinates',run['map']['segments'][0])
         with self.assertRaises(ValueError):road.path(4,point['node'],['WINDING ROAD'])
 
+    def test_intersection_with_unmapped_cross_street_follows_route_book(self):
+        # The cross street is not in the map, so the stop is placed by the route-book road and distance
+        # from the previous located stop instead of being left empty.
+        road=self.curved_map()
+        distance=meters(road.nodes[1],road.nodes[2])+meters(road.nodes[2],road.nodes[3])/2
+        run={'run':'TEST.10','stops':[dict(seq=1,name='Winding AT Start',intersection_qualifier=None),dict(seq=2,name='Winding AT Missing Lane',intersection_qualifier=None)],'steps':[dict(kind='stop',seq=1),dict(kind='move',road='Winding Road',dist_m=distance,dist=str(distance)+' m',dir='NE',step_seq=2),dict(kind='stop',seq=2)]}
+        road.build(run);point=run['stops'][1]['map']
+        self.assertEqual(point['status'],'distance_inferred_candidate');self.assertTrue(point['review_required'])
+        self.assertEqual(point['original_location']['reason'],'road_not_in_local_map')
+        self.assertEqual(point['inference']['road'],'WINDING ROAD')
+        self.assertLess(meters(point['coordinates'],[-75.999,45.0005]),.01)
+
+    def test_intersection_with_unmapped_cross_street_infers_back_from_next_stop(self):
+        road=self.curved_map()
+        run={'run':'TEST.11','stops':[dict(seq=1,name='Winding AT Missing Lane',intersection_qualifier=None),dict(seq=2,name='Winding AT End',intersection_qualifier=None)],'steps':[dict(kind='stop',seq=1),dict(kind='move',road='Winding Road',dist_m=30,dist='30 m',dir='E',step_seq=2),dict(kind='stop',seq=2)]}
+        road.build(run);point=run['stops'][0]['map']
+        self.assertEqual(point['status'],'distance_inferred_candidate');self.assertTrue(point['inference']['backwards'])
+
+    def test_unmapped_route_book_road_is_reported_not_invented(self):
+        road=self.curved_map()
+        run={'run':'TEST.12','stops':[dict(seq=1,name='Winding AT Start',intersection_qualifier=None),dict(seq=2,name='Nowhere AT Missing Lane',intersection_qualifier=None)],'steps':[dict(kind='stop',seq=1),dict(kind='move',road='Nowhere Road',dist_m=50,dist='50 m',dir='E',step_seq=2),dict(kind='stop',seq=2)]}
+        road.build(run);point=run['stops'][1]['map']
+        self.assertNotIn('coordinates',point)
+        self.assertEqual(point['inference_error'],'route_book_road_not_in_map')
+
     def test_fork_remains_ambiguous(self):
         road=self.make_map([self.node(1,-76,45),self.node(2,-75.997,45.002),self.node(3,-75.997,44.998),self.node(4,-76.001,45),self.way(10,[1,2],'Fork Road'),self.way(11,[1,3],'Fork Road'),self.way(12,[4,1],'Cross Road')])
         run={'run':'TEST.3','stops':[dict(seq=1,name='Fork AT Cross',intersection_qualifier=None),dict(seq=2,name='999 Fork')],'steps':[dict(kind='stop',seq=1),dict(kind='move',road='Fork Road',dist_m=100,dir='E'),dict(kind='stop',seq=2)]}

@@ -849,7 +849,8 @@ class LocationLibraryTest(RegressionCase, unittest.TestCase):
         self.pin(0, A, 'c')                                  # confirmed on a saved Run: now in the library
         stops = [dict(seq=1, name='St Isabel School Access (65)', raw='St Isabel School Access (65)', students=[]),
                  dict(seq=2, name='9 OTHER ST', raw='9 OTHER ST', students=[])]
-        run = dict(run='SYN.941', steps=[stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100), stop(2, 3, '')],
+        # The route book reaches stop 2 on a road the map does not have, so even the route book cannot place it.
+        run = dict(run='SYN.941', steps=[stop(1, 1, ''), move(2, 'Continue', 'NOWHERE RD', 'NE', 100), stop(2, 3, '')],
                    stops=stops)
         positions = self.preview(run)
         self.assertEqual({k: list(v) for k, v in positions.items()}, {'SYN.941': [1]})   # only the school
@@ -859,6 +860,7 @@ class LocationLibraryTest(RegressionCase, unittest.TestCase):
         self.assertIn('original_location', school)
         # The next stop cannot be located and the leg is not routed, but the library position stays shown.
         self.assertNotIn('coordinates', run['stops'][1]['map'])
+        self.assertEqual(run['stops'][1]['map']['inference_error'], 'route_book_road_not_in_map')
         self.assertNotIn('coordinates', run['map']['segments'][0])
         # Saving the preview offers the library position once, as for any draft.
         job = dict(owner='tester', sha256='e' * 64, size=1, result=dict(
