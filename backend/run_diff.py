@@ -16,6 +16,8 @@ from .location_library import match_key, normalise
 from .student_view import MET_AT_BUS, PATROL, parsed_summary, summary as student_summary
 
 HEADER_FIELDS = ('description', 'frequency', 'h_stops', 'h_riders', 'h_start', 'h_end', 'h_distance', 'schools')
+# Every label stop_changes can give; the upload page must have text for each in every language.
+CHANGE_LABELS = ('time', 'students', 'met_at_bus', 'student_list', 'student_details', 'roads_before')
 
 
 def _move(action, road, direction, dist):

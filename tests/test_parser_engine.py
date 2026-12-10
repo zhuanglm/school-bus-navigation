@@ -306,3 +306,21 @@ class StopChangeLabelTest(unittest.TestCase):
         self.assertEqual(stop_changes(self.side(0), self.side(2)), ['met_at_bus'])
         self.assertEqual(stop_changes(self.side(0), self.side(0, total=8)), ['students'])
         self.assertEqual(stop_changes(self.side(1), self.side(1)), [])
+
+
+@unittest.skipUnless(__import__('shutil').which('node'), 'node is required to read the page words')
+class DiffWordsTest(unittest.TestCase):
+    def test_every_difference_label_has_text_in_every_language(self):
+        import subprocess
+        from pathlib import Path
+        from backend.run_diff import CHANGE_LABELS, HEADER_FIELDS
+        app = Path(__file__).resolve().parents[1] / 'backend/web/app.js'
+        script = ("const s=require('fs').readFileSync(process.argv[1],'utf8');const i=s.indexOf('const diffWords=');"
+                  "const j=s.indexOf('};',i)+2;const d=new Function(s.slice(i,j)+';return diffWords;')();"
+                  "console.log(JSON.stringify(d,(k,v)=>typeof v==='function'?'fn':v));")
+        words = json.loads(subprocess.run(['node', '-e', script, str(app)], capture_output=True, text=True,
+                                          check=True).stdout)
+        for lang in ('zh', 'en', 'fr'):
+            self.assertEqual(set(CHANGE_LABELS) - set(words[lang]['change']), set(), lang)
+            self.assertEqual(set(HEADER_FIELDS) - set(words[lang]['fields']), set(), lang)
+            self.assertIn('hidden', words[lang])
