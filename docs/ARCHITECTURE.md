@@ -749,3 +749,8 @@ OSM 常把转弯画成两条有名道路之间几米长的无名路段（例如�
 - [原型说明](https://github.com/zhuanglm/school-bus-navigation/blob/main/prototype/README.md)、[部署说明](https://github.com/zhuanglm/school-bus-navigation/blob/main/deploy/README.md)
 - [V35 解析验证报告（脱敏）](validation/V35-parse-check.md)
 - 项目私有资料中的完整验证报告和后台代码对比，均为 2026-12-04
+
+
+## GPX 路线导出补充设计（待审阅）
+
+统一 GPX 1.1 的字段映射、冻结版本数据来源、导出闸门、权限和导航软件兼容验收见 [GPX-EXPORT.md](GPX-EXPORT.md)。先完成该技术文档审阅再实现线上导出；标准站点、路线点和完整轨迹共同输出，业务信息使用独立扩展，不导出学生或自由文本备注。XML 合法与实际导航兼容分别验收，不承诺接收软件自动保留原路。
