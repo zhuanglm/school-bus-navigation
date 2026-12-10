@@ -391,3 +391,10 @@ V2.1 中关于仅查看自身上传结果及公司内共享范围未定的表述
 - Read-only points do not display selectable editing overlays. A confirmation's completion message is visible after the form closes.
 - Browser regression updated to check form closure, read-only reopening without a revision change, explicit editing, unchanged-submit prevention and cancellation. Synthetic UI walkthrough verified the same flow; no real user point was confirmed.
 - Deployed to Oracle as `6c5132e72a4b3c26e27fb082bda7f9e46cd0ee3e` after an encrypted backup. Public login, authorization and live asset hashes passed; existing data counts and human-point checksum were unchanged. Schema remains `0002`; no point recheck or migration change was needed. Local suite: 120 passed, 7 skipped, 9 subtests passed; the new UI flow was also exercised through the browser with synthetic data.
+
+
+### 2026-12-10 上传解析后自动比对
+
+- 上传解析完成后逐 Run 自动查询已有版本，显示新线路、已有相同内容或新旧差异，不再要求先点保存才发现更新。
+- 新增独立比较接口，复用现有身份、授权、差异计算和基线保护；比较不创建版本、不保存站点和学生内容。新线路仍由用户保存，更新仍须明确选择。
+- 比较失败可单独重试，上传结果过期后要求重新上传；不改动路线还原算法。

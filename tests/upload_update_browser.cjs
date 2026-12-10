@@ -1,5 +1,5 @@
 // Browser flow for an upload that updates a route in use (PRD 6.3), synthetic data only.
-// The first save answer is replaced by a NEEDS_DECISION fixture; the choice then goes to the real server.
+// The automatic comparison is replaced by a NEEDS_DECISION fixture; the choice goes to the real server.
 'use strict';
 const assert=require('node:assert/strict');
 const {chromium}=require('playwright');
@@ -13,14 +13,13 @@ const fixture={outcome:'NEEDS_DECISION',version_id:null,differences:{active_vers
  const browser=await chromium.launch();const page=await browser.newPage({viewport:{width:1280,height:900}});
  const errors=[],decisions=[];page.on('pageerror',e=>errors.push(e.message));
  let first=true;
+ await page.route('**/runs/*/compare',async route=>{if(first){first=false;await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(fixture)});return;}await route.continue();});
  await page.route('**/runs/*/save',async route=>{const body=JSON.parse(route.request().postData()||'{}');decisions.push([body.decision??null,body.baseline_version_id??null]);
-  if(first){first=false;await route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(fixture)});return;}
   await route.continue();});
  try{
   await page.goto(`${base}/`);await page.waitForSelector('#authority option',{state:'attached'});
   await page.setInputFiles('#file',pdf);await page.click('#submit');
-  await page.waitForSelector('.run-save button',{timeout:20000});
-  await page.click('.run-save button');await page.waitForSelector('.run-diff');
+  await page.waitForSelector('.run-diff',{timeout:20000});
   if(process.env.SCREENSHOT_DIR)await page.locator('.run-diff').screenshot({path:`${process.env.SCREENSHOT_DIR}/update-diff.png`});
   const text=await page.textContent('.run-diff');
   assert.match(text,/这条路线已在使用（第 1 版）/);assert.match(text,/相同 1 · 有变化 1 · 新增 1 · 删除 0/);
@@ -31,13 +30,12 @@ const fixture={outcome:'NEEDS_DECISION',version_id:null,differences:{active_vers
   await page.click('text=用上传版本更新（建立更新草稿）');await page.waitForSelector('text=比较对象已不存在');
   assert.equal(await page.$$('.run-save a').then(a=>a.length),0);
   await page.click('.run-save button');await page.waitForSelector('.run-save a');
-  assert.deepEqual(decisions,[[null,null],['UPDATE','v1'],[null,null]]);
+  assert.deepEqual(decisions,[['UPDATE','v1'],[null,null]]);
   // An identical approved version is reused: the link opens it as approved, not as stops to confirm.
   const reuse=await browser.newPage({viewport:{width:1280,height:900}});reuse.on('pageerror',e=>errors.push(e.message));
-  await reuse.route('**/runs/*/save',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({outcome:'REUSED_FROZEN',version_id:'v1',content_state:'FROZEN',lifecycle_state:'ACTIVE'})}));
+  await reuse.route('**/runs/*/compare',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({outcome:'REUSED_FROZEN',version_id:'v1',content_state:'FROZEN',lifecycle_state:'ACTIVE'})}));
   await reuse.goto(`${base}/`);await reuse.waitForSelector('#authority option',{state:'attached'});
-  await reuse.setInputFiles('#file',pdf);await reuse.click('#submit');await reuse.waitForSelector('.run-save button',{timeout:20000});
-  await reuse.click('.run-save button');await reuse.waitForSelector('.run-save a');
+  await reuse.setInputFiles('#file',pdf);await reuse.click('#submit');await reuse.waitForSelector('.run-save a',{timeout:20000});
   assert.equal((await reuse.textContent('.run-save a')).trim(),'打开已批准的路线');
   assert.deepEqual(errors,[]);
  }finally{await browser.close();}

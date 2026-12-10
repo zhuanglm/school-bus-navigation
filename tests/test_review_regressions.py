@@ -817,7 +817,7 @@ class RouteUpdateTest(RegressionCase, unittest.TestCase):
     """PRD 6.0 / 6.3: an upload that changes a route in use lists the differences; the person keeps or updates."""
 
     def upload(self, job_id, key, time2='7:05 AM', students2=0, decision=None, names2=None, time1='7:00 AM',
-               run_id='SYN.950', login='tester', seen=None, extra=None):
+               run_id='SYN.950', login='tester', seen=None, extra=None, compare_only=False):
         from prototype.road_geometry import meters
         stops = [dict(seq=1, name='MAIN AT FIRST', raw='MAIN AT FIRST', time=time1, students=[],
                       map=dict(status='intersection_candidate', coordinates=A, reference_coordinates=at_distance(A, 10, 0))),
@@ -835,7 +835,8 @@ class RouteUpdateTest(RegressionCase, unittest.TestCase):
                              dict(body_group='BIG_YELLOW'), job)
             seen = shown['differences']['baseline_version_id']
         return save_run(self.engine, self.cipher, login, job_id, 0, key,
-                        dict(body_group='BIG_YELLOW', decision=decision, baseline_version_id=seen), job)
+                        dict(body_group='BIG_YELLOW', decision=decision, baseline_version_id=seen), job,
+                        compare_only=compare_only)
 
     def versions(self):
         with self.engine.connect() as conn:
@@ -855,6 +856,17 @@ class RouteUpdateTest(RegressionCase, unittest.TestCase):
         self.assertEqual(approve(self.engine, 'tester', self.version, self.revision(), 'go', {})['lifecycle_state'],
                          'ACTIVE')
         self.active = self.version
+
+    def test_automatic_compare_exposes_changes_without_saving_an_update(self):
+        shown = self.upload('compare-2', 'compare', time2='7:09 AM', students2=2, compare_only=True)
+        self.assertEqual(shown['outcome'], 'NEEDS_DECISION')
+        self.assertEqual(shown['differences']['baseline_version_id'], self.active)
+        self.assertEqual(shown['differences']['counts']['changed'], 1)
+        self.assertEqual(len(self.versions()), 1)
+        saved = self.upload('compare-2', 'update-after-compare', time2='7:09 AM', students2=2,
+                            decision='UPDATE', seen=self.active)
+        self.assertEqual(saved['outcome'], 'CREATED')
+        self.assertEqual(len(self.versions()), 2)
 
     def test_changes_are_listed_and_nothing_is_created_before_the_choice(self):
         shown = self.upload('job-2', 'b', time2='7:09 AM', students2=2)
