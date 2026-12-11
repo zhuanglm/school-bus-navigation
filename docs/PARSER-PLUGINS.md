@@ -148,9 +148,6 @@ vocab:
 checks: [stop_count, rider_count, distance_total, start_end_time]
 ```
 
-**同一来源的版式变体（2026-12-11）：** 配置可写 `detect.refines: <format_id>`，表示它是该格式的一个版式变体，`page1_contains` 必须包含被细化格式的全部条件再加上自己的区分条件。两者同时匹配时只用变体；没有 `refines` 的重复匹配仍按格式冲突拒绝。内置 `voyago-route-directions-from-start` 就是这样：Voyago 另一种导出多一列 “From Start”（累计里程），各列横坐标不同，原配置会把列读错位。
-
-
 几点约束：
 
 - 字段名、规则种类、校验名都来自引擎的固定清单。配置里写了清单之外的东西，加载时直接拒绝，不会被忽略。

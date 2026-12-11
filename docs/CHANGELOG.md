@@ -1,8 +1,3 @@
-## 2026-12-11 支持带 “From Start” 列的 Voyago 路书
-
-- 有一种 Voyago 导出多一列累计里程 “From Start”，各列位置也不同，原配置把列读错位，整条 Run 标为字段无效，上传页显示“处理失败”。新增内置配置 `voyago-route-directions-from-start`，并用 `detect.refines` 让它在两者都匹配时优先，其他重复匹配仍算冲突。
-- 这种版式每页重复 “Route: Vxx Run: …”，也能识别。动作 “Turnaround” 列入已知动作。
-
 ## 2026-12-10 修正上传页重复的格式配置入口
 
 - 上传页误放两个相同链接，现按服务端格式管理员权限渲染：管理员一个入口，普通 Google 用户无入口。
