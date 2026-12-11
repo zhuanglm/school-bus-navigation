@@ -10,7 +10,13 @@ import xml.etree.ElementTree as ET
 from prototype.road_geometry import meters, ordered_path, walk_distance
 from .location_quality import classify_distance
 
-ALIASES={'ST':'STREET','RD':'ROAD','DR':'DRIVE','AVE':'AVENUE','CRES':'CRESCENT','CIR':'CIRCLE','CRT':'COURT','CT':'COURT','BLVD':'BOULEVARD','LN':'LANE','PKWY':'PARKWAY','PKY':'PARKWAY','PL':'PLACE','TER':'TERRACE','TERR':'TERRACE','HWY':'HIGHWAY'}
+ALIASES={'ST':'STREET','RD':'ROAD','DR':'DRIVE','AVE':'AVENUE','CRES':'CRESCENT','CIR':'CIRCLE','CRT':'COURT','CT':'COURT','BLVD':'BOULEVARD','LN':'LANE','PKWY':'PARKWAY','PKY':'PARKWAY','PL':'PLACE','TER':'TERRACE','TERR':'TERRACE','HWY':'HIGHWAY',
+         'GDNS':'GARDENS','HTS':'HEIGHTS','SQ':'SQUARE','PVT':'PRIVATE','PROM':'PROMENADE'}
+# Street types a route book may leave off a stop name ("HANSEN AT BURGER" for Burger Gate). Canada Post
+# street types seen in Ottawa; a short name still has to match exactly one map road.
+STREET_TYPES=set(ALIASES.values())|{'WAY','WALK','TRAIL','PRIVATE','LINE','GATE','RIDGE','GROVE','HEIGHTS','PATH','ROW',
+             'MEWS','SQUARE','LANDING','GARDENS','POINT','GREEN','CROSSING','CLOSE','CIRCUIT','HOLLOW','GLEN','RISE',
+             'LINK','LOOP','HEATH','PROMENADE','ESPLANADE','CHASE','COMMON','QUAY','RUN','VALE','SIDEROAD'}
 
 def norm(value):
     # A possessive apostrophe joins the word (SHIRLEY'S = SHIRLEYS: route books print both); other marks split.
@@ -121,8 +127,7 @@ class RoadMap:
         if key in self.roads:
             self.road_cache[key]=key;return key
         # Route books omit suffixes. Accept only a unique exact base-name match.
-        suffixes=set(ALIASES.values())|{'WAY','WALK','TRAIL','PRIVATE','LINE'}
-        found=[road for road in self.roads if road.split()[-1] in suffixes and ' '.join(road.split()[:-1])==key]
+        found=[road for road in self.roads if road.split()[-1] in STREET_TYPES and ' '.join(road.split()[:-1])==key]
         result=found[0] if len(found)==1 else None
         self.road_cache[key]=result
         return result
@@ -211,7 +216,13 @@ class RoadMap:
         label=stop['name'];clean=re.sub(r'\s+EFF:\s*\S+.*$','',re.sub(r'\([^)]*\)','',label),flags=re.I).strip()  # "347 BAYVIEW (2) Eff: 6/24/2024"
         parts=re.split(r'\s+(?:@|AT|AND|&)\s+|\s*/\s*',clean,flags=re.I)
         if len(parts)==2:
-            a,b=map(self.road,parts)
+            def part_road(part):
+                # The route book names the full road in the step before or after the stop ("HANSEN AT BURGER",
+                # then "Right BURGER GATE"): a short name that starts exactly one of those roads is that road.
+                key=norm(part)
+                near={road for road in approach_roads if road==key or road.startswith(key+' ')}
+                return near.pop() if len(near)==1 else self.road(part)
+            a,b=map(part_road,parts)
             if not a or not b:return dict(status='unresolved',reason='road_not_in_local_map',roads=[p.strip() for p,r in zip(parts,(a,b)) if not r])
             points=sorted(self.roads[a]&self.roads[b]);clusters=[]
             for node in points:
