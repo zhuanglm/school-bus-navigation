@@ -337,6 +337,13 @@ def create_app(config=None):
             out['default_operator'] = operators_[0]['code'] if operators_ else None
         return out
 
+    @app.get('/api/me')
+    def me():
+        login = current_login()
+        if 'db' not in app.extensions:
+            return jsonify(email=None, display_name=None, organizations=[])
+        return jsonify(auth.profile(app.extensions['db'], login))
+
     @app.get('/api/context')
     def context():
         return jsonify(dict(user_org(), vehicle_body_groups=list(VEHICLE_BODY_GROUPS)))
@@ -796,11 +803,20 @@ def create_app(config=None):
     def version_page():
         return send_file(ROOT/'backend/web/version.html')
 
+    # The PWA shell (manifest, service worker, icons, offline page) is public: it holds no user data.
+    PWA_FILES = {'manifest.webmanifest', 'sw.js', 'offline.html', 'mobile.css', 'pwa.js',
+                 'icon-32.png', 'icon-180.png', 'icon-192.png', 'icon-512.png'}
+
     @app.get('/assets/<name>')
     @app.get('/<name>')
     def asset(name):
-        if name not in {'app.js','map.js','login.js','style.css','library.js','library.css','version.js','review.js','formats.js','formats.css'}:
+        if name not in {'app.js','map.js','login.js','style.css','library.js','library.css','version.js','review.js','formats.js','formats.css'} | PWA_FILES:
             return jsonify(error='not_found'),404
-        return send_file(ROOT/'backend/web'/name)
+        if name == 'manifest.webmanifest':
+            return send_file(ROOT/'backend/web'/name, mimetype='application/manifest+json')
+        response = send_file(ROOT/'backend/web'/name)
+        if name == 'sw.js':
+            response.headers['Service-Worker-Allowed'] = '/school-nav/'
+        return response
 
     return app

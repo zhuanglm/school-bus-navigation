@@ -1,6 +1,7 @@
 """Google sign-in, first sign-in registration and sessions (ARCHITECTURE 8.4) against a mock Google."""
 import base64
 import io
+import json
 import re
 import threading
 import time
@@ -426,6 +427,32 @@ class SignInTest(StorageCase, unittest.TestCase):
         basic = {'Authorization': 'Basic ' + base64.b64encode(('raymond:' + PASSWORD).encode()).decode()}
         self.assertEqual(self.get('/api/context', client, headers=basic).status_code, 401)
         self.assertEqual(self.count(user_sessions), 0)
+
+    def test_pwa_shell_is_public_and_holds_no_user_data(self):
+        manifest = self.get('/manifest.webmanifest')
+        self.assertEqual(manifest.status_code, 200)
+        self.assertEqual(manifest.mimetype, 'application/manifest+json')
+        data = json.loads(manifest.data)
+        self.assertEqual(data['scope'], '/school-nav/')
+        self.assertTrue(data['start_url'].startswith('/school-nav/runs'))
+        self.assertEqual({i['sizes'] for i in data['icons']}, {'192x192', '512x512'})
+        worker = self.get('/sw.js')
+        self.assertEqual(worker.status_code, 200)
+        self.assertEqual(worker.headers['Service-Worker-Allowed'], '/school-nav/')
+        self.assertNotIn(b"'/school-nav/api", worker.data)   # never caches API responses
+        for name in ('offline.html', 'mobile.css', 'pwa.js', 'icon-192.png', 'icon-512.png', 'icon-180.png'):
+            with self.subTest(name=name):
+                self.assertEqual(self.get('/assets/' + name).status_code, 200)
+        for page in (self.get('/login').data,):
+            self.assertIn(b'rel="manifest" href="/school-nav/manifest.webmanifest"', page)
+
+    def test_me_shows_own_email_and_organization_only(self):
+        self.assertEqual(self.get('/api/me').status_code, 401)
+        self.register(email='driver@example.com')
+        me = self.get('/api/me').get_json()
+        self.assertEqual(me['email'], 'driver@example.com')
+        self.assertEqual(me['organizations'], [{'authority': 'Test Authority', 'operator': 'Voyago'}])
+        self.assertNotIn('login', me)
 
     def test_without_google_configuration_the_button_is_not_offered(self):
         app = self.new_app(GOOGLE_CLIENT_SECRET='')
