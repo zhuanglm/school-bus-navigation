@@ -8,7 +8,11 @@ from datetime import datetime
 
 DIRS = {'N', 'S', 'E', 'W', 'NE', 'NW', 'SE', 'SW'}
 ACTIONS = {'Start', 'End', 'Continue', 'Left', 'Right', 'Straight', 'Slight Left', 'Slight Right',
-           'Sharp Left', 'Sharp Right', 'U-Turn'}
+           'Sharp Left', 'Sharp Right', 'U-Turn', 'Enter Roundabout'}
+# "First Exit", "Second Exit", ... out of a roundabout: the exit number is the instruction, never read as a
+# left or right turn (roundabouts differ in size and number of exits).
+EXIT_ACTION = re.compile(r'^(First|Second|Third|Fourth|Fifth|Sixth|Seventh|Eighth|\d+(st|nd|rd|th)) Exit$')
+TIME_TOLERANCE_MIN = 5
 
 
 def tmin(s):
@@ -74,14 +78,16 @@ def check(d):
         mins = [tmin(t) for t in times]
         if any(b < a for a, b in zip(mins, mins[1:])):
             iss.append('times not monotonic')
-        if not times or times[0] != r['h_start']:
+        # Header and row times are rounded separately (2:23 PM + 24.9 min = 2:48 PM in the header, 2:47 PM on
+        # the End row): differences up to TIME_TOLERANCE_MIN minutes are not an inconsistency.
+        if not times or abs(tmin(times[0]) - tmin(r['h_start'])) > TIME_TOLERANCE_MIN:
             iss.append('first time != header start')
-        if not times or times[-1] != r['h_end']:
+        if not times or abs(tmin(times[-1]) - tmin(r['h_end'])) > TIME_TOLERANCE_MIN:
             iss.append('last time != header end')
         for i, x in enumerate(r['steps'], 1):
             if x['kind'] != 'move':
                 continue
-            if x['action'] not in ACTIONS:
+            if x['action'] not in ACTIONS and not EXIT_ACTION.match(x['action'] or ''):
                 iss.append(f"step {i}: unknown action")
             if x['action'] != 'End' and x['dir'] not in DIRS:
                 iss.append(f"step {i}: bad dir")

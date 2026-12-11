@@ -36,6 +36,8 @@ from prototype.road_geometry import meters
 
 ALGORITHM = 'recheck-9'  # 6: exception-only, 30 m; 7: confirmed ends record length differences only;
 #                          8: only without route issues; 9: per-point and per-segment input hashes
+# Bump ALGORITHM whenever matching or check logic changes (backend/README.md): saved routes keep showing old
+# results as current until it changes.
 STALE_RUNNING = timedelta(minutes=10)
 # docs/REVIEW-UX-CORRECTIONS.md section 2: one business tolerance for map comparison.
 # |difference| <= 30 m (unrounded) is normal: no confirmation, no written basis.
