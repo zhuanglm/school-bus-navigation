@@ -1,0 +1,83 @@
+# BusPlanner "Run Directions Report" printed from a browser (built-in).
+# Checked against two real samples locally (not committed) and a fictional one in tests.
+# Patterns, columns and rules only: no code, no addresses, no names, no keys.
+format_id: busplanner-run-directions
+title: BusPlanner Run Directions Report
+schema: 1
+
+detect:
+  page1_contains: ["Run Directions Report", "Run:"]
+
+page:
+  line_tolerance_pt: 3
+  bold_font_contains: Bold
+  edge_pt: 40
+  drop_lines:                       # the browser's print header and footer on every page
+    - {regex: '^\d{1,2}/\d{1,2}/\d{2,4}, \d{1,2}:\d{2} [AP]M', zone: top}
+    - {regex: '^file:|^https?:', zone: bottom}
+    - {regex: '^\d+/\d+$', zone: bottom}
+  columns:                          # x ranges in points
+    time:   [0, 110]
+    action: [110, 170]
+    desc:   [170, 430]
+    dir:    [430, 480]
+    dist:   [480, 620]
+
+lines:                              # whole-line rules, first match wins
+  - {startswith: "Run Directions Report", do: skip}
+  - {regex: '^Route: (?P<route>\S+) Run: \S+$', do: header}          # repeated on every page
+  - startswith: "Driver:"
+    do: header
+    search: {operator: 'Operator:\s*(\S+)', capacity: 'Capacity:\s*(\S+)', vehicle: 'Vehicle:\s*(\S+)'}
+  - {startswith: "Description:", run: absent, do: header, rest_as: description}
+  - {startswith: "Schools:", run: absent, do: header, rest_as: schools}
+  - {contains: "= Met at Bus", do: legend}
+  - {regex: '^Run: (?P<run>\S+)\s+Description: (?P<description>.*?)\s+Frequency: (?P<frequency>\S+)$', do: start_run}
+  - regex: '^Riders: (?P<h_riders>\d+) Stops: (?P<h_stops>\d+) Start Time: (?P<h_start>\S+ [AP]M)\s+End Time: (?P<h_end>\S+ [AP]M) \((?P<h_minutes>[\d.]+) min\)\s+Distance: (?P<h_distance>[\d.]+ k?m)$'
+    run: present
+    do: run
+    types: {h_riders: int, h_stops: int, h_minutes: float}
+  - {startswith: "Schools:", run: present, do: run, rest_as: schools}
+  - {regex: '^Comment \d+ (?P<comment>.*)$', run: present, do: run, append_to: comments}   # a Run note, not a move
+  - {startswith: "Time Action Description", do: skip}
+
+before_first_run: warn
+
+rows:                               # column rules inside a Run, first match wins
+  - kind: student                   # "SCH: GR Last, First*"
+    when: {first_x0_lt: 50, first_word: '^[A-Z]{2,4}:$'}
+    school_word: 0
+    strip_suffix: ":"
+    grade_word: 1
+    name_from_word: 2
+    trailing_flags: {"*": met_at_bus, "^": bus_patroller}
+  - kind: note                      # regular font in the description column, under a student
+    when: {bold: false, first_x0_in: [170, 200], empty: [time, action], after: [student, note]}
+    orphan_issue: true
+  - kind: continue_action
+    when: {filled: [action], empty: [time, desc, dir, dist], after: [move]}
+  - kind: extra_time                # second time at the school stop
+    when: {filled: [time], empty: [action, desc]}
+  - kind: continue_stop
+    when: {bold: true, filled: [desc], empty: [time, action], after: [stop]}
+  - kind: stop
+    when: {any_filled: [time, action], col_startswith: {action: Stop}}
+    number: {col: action, regex: '^Stop\s*(?P<seq>\d+)$'}
+  - kind: move
+    when: {any_filled: [time, action]}
+
+stop_name:
+  load_regex: '\s*\((?P<load>\d+)\)\s*(?P<crossing>\(C\))?\s*$'
+  qualifier_regex: '\((NW|NE|SW|SE|N|S|E|W)\)'
+
+distance:
+  regex: '^(?P<value>[\d.]+)\s*(?P<unit>m|km)$'
+  units: {m: 1, km: 1000}
+
+notes:
+  kinds:
+    medical: 'ASTHMA|INHALER|EPI ?PEN|ALLERG|ANAPHYL|SEIZURE|EPILEP|DIABET|INSULIN|MEDICAL|MEDICATION|HEART'
+  default_kind: admin
+  date_regex: 'EFFECTIVE|\bTILL\b|\bUNTIL\b|\bSTARTING\b|\bAS OF\b|\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\b|\b\d{1,2}(ST|ND|RD|TH)\b'
+
+checks: [route_totals]
