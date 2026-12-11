@@ -172,8 +172,9 @@ def check_config(cfg):
     _need(cfg['schema'] == CONFIG_SCHEMA, f'config: schema {cfg["schema"]!r} not supported')
     _need(isinstance(cfg['format_id'], str) and re.fullmatch(r'[a-z0-9][a-z0-9-]{2,63}', cfg['format_id']),
           'config: format_id must be lower-case letters, digits and dashes')
-    _keys(cfg['detect'], ('page1_contains',), 'detect', ('page1_contains',))
+    _keys(cfg['detect'], ('page1_contains', 'refines'), 'detect', ('page1_contains',))
     _strings(cfg['detect']['page1_contains'], 'detect.page1_contains')
+    _need(isinstance(cfg['detect'].get('refines', ''), str), 'detect.refines: a format_id')
     page = cfg['page']
     _keys(page, ('line_tolerance_pt', 'bold_font_contains', 'columns', 'split_glued', 'drop_lines', 'edge_pt'), 'page',
           ('line_tolerance_pt', 'bold_font_contains', 'columns'))
@@ -269,8 +270,17 @@ def enabled_configs(database_url=None):
 # ---------------------------------------------------------------- page model
 
 def detect(configs, first_page_text):
-    """Configs whose detection matches page 1."""
-    return [c for c in configs if all(s in first_page_text for s in c['detect']['page1_contains'])]
+    """Configs whose detection matches page 1.
+
+    A config may declare detect.refines: <format_id> for a layout variant of that format (e.g. the Voyago
+    layout with a "From Start" column). When both match and the variant's page1_contains includes all of
+    the other's, the variant alone is returned. Any other double match stays a conflict for the caller.
+    """
+    hits = [c for c in configs if all(s in first_page_text for s in c['detect']['page1_contains'])]
+    refined = {c['detect']['refines'] for c in hits if c['detect'].get('refines')}
+    return [c for c in hits if not (c['format_id'] in refined and any(
+        h['detect'].get('refines') == c['format_id']
+        and set(c['detect']['page1_contains']) < set(h['detect']['page1_contains']) for h in hits))]
 
 
 def lines_of(page, cfg, dropped=None):
