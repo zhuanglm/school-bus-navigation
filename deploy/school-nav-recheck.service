@@ -1,0 +1,27 @@
+[Unit]
+Description=School Navigation route recheck worker (durable jobs in the database)
+After=school-nav-upload.service
+
+[Service]
+Type=simple
+User=schoolnav
+Group=schoolnav
+WorkingDirectory=/opt/school-nav/current
+Environment=SCHOOL_NAV_DATABASE_URL=sqlite:////var/lib/school-nav/db/nav.sqlite3
+Environment=SCHOOL_NAV_STATE_DIR=/var/lib/school-nav
+Environment=MAP_DATA_DIR=/srv/school-nav/maps
+StateDirectory=school-nav
+StateDirectoryMode=0700
+ExecStart=/opt/school-nav/current/.venv/bin/python -m backend.manage recheck-worker
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/srv/school-nav/maps
+MemoryMax=768M
+
+[Install]
+WantedBy=multi-user.target

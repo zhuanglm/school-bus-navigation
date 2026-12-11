@@ -18,7 +18,10 @@ def lines_of(page):
     words = []
     for w in page.extract_words(extra_attrs=['fontname']):
         b = COL['action'][1]
-        if w['x0'] < b < w['x1']:  # word glued across action/desc boundary (e.g. 'Left' + road name)
+        if (w['x0'] < b < w['x1'] and
+                w['text'].startswith(('Start', 'Continue', 'Left', 'Right', 'Straight',
+                                       'Slight', 'Sharp', 'U-Turn', 'End'))):
+            # Only split action-like words, not header times crossing this x.
             ch = [c for c in page.chars if abs(c['top']-w['top'])<2 and w['x0']-0.5 <= c['x0'] < w['x1']]
             ch.sort(key=lambda c:c['x0'])
             left = [c for c in ch if c['x0'] < b]; right = [c for c in ch if c['x0'] >= b]
