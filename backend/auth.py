@@ -263,6 +263,27 @@ def memberships(engine, login):
     return {(r.a, r.o) for r in rows}
 
 
+def profile(engine, login):
+    """What the signed-in user sees about themselves: contact fields and current organisations (names only)."""
+    with engine.connect() as conn:
+        user = conn.execute(select(users.c.id, users.c.email, users.c.display_name)
+                            .where(users.c.login == login)).first()
+        if user is None:
+            return {'email': None, 'display_name': None, 'organizations': []}
+        ident = conn.execute(select(user_identities.c.email, user_identities.c.display_name)
+                             .where(user_identities.c.user_id == user.id)
+                             .order_by(user_identities.c.last_login_at.desc())).first()
+        orgs = conn.execute(select(transport_authorities.c.name.label('authority'), operators.c.name.label('operator'))
+                            .select_from(org_memberships)
+                            .join(authority_operators, authority_operators.c.id == org_memberships.c.authority_operator_id)
+                            .join(transport_authorities, transport_authorities.c.id == authority_operators.c.authority_id)
+                            .join(operators, operators.c.id == authority_operators.c.operator_id)
+                            .where(org_memberships.c.user_id == user.id, org_memberships.c.is_current.is_(True))
+                            .order_by(transport_authorities.c.name, operators.c.name)).all()
+    return {'email': user.email or (ident.email if ident else None),
+            'display_name': user.display_name or (ident.display_name if ident else None),
+            'organizations': [{'authority': r.authority, 'operator': r.operator} for r in orgs]}
+
 # --- Sessions -------------------------------------------------------------------------------
 
 def start_session(engine, login, method, days):

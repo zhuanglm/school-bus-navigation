@@ -1,17 +1,29 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>已保存的 Run</title><link rel="stylesheet" href="/school-nav/assets/library.css?v=20261207-store-1"><script src="/school-nav/assets/library.js?v=20261210-progress-1" defer></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>我的路线 · 校车导航</title>
+<meta name="theme-color" content="#fbf9f4"><link rel="manifest" href="/school-nav/manifest.webmanifest"><link rel="icon" href="/school-nav/assets/icon-32.png" sizes="32x32"><link rel="apple-touch-icon" href="/school-nav/assets/icon-180.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="校车导航">
+<link rel="stylesheet" href="/school-nav/assets/mobile.css?v=20261211-pwa-1"><script src="/school-nav/assets/pwa.js?v=20261211-pwa-1" defer></script><script src="/school-nav/assets/library.js?v=20261211-pwa-1" defer></script></head>
 <body>
-<header class="topbar"><a class="brand" href="/school-nav/upload"><span class="brand-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 17h12V6c0-2-12-2-12 0v11Zm0-7h12M8 17v3m8-3v3M8 13h.01M16 13h.01"/></svg></span><span data-i18n="brand">校车导航<small>路线工作台</small></span></a><div class="account"><select id="language" aria-label="Language"><option value="zh">中文</option><option value="en">English</option><option value="fr">Français</option></select><button type="button" class="secondary" id="logout">退出 / Sign out</button></div></header>
-<main>
-<section class="page-heading"><div><p class="eyebrow" id="year"></p><h1 data-i18n="title">我的路线</h1><p class="description" data-i18n="description">每个 Run 独立保存，打开即可查看或继续审核。</p></div><a class="primary upload-button" href="/school-nav/upload" data-i18n="upload">＋ 上传新路书</a></section>
+<header class="appbar"><img src="/school-nav/assets/icon-192.png" alt="" width="36" height="36"><div class="titles"><h1 data-i18n="title">我的路线</h1><p class="sub" id="org-line"></p></div><select id="language" aria-label="Language"><option value="zh">中文</option><option value="en">EN</option><option value="fr">FR</option></select></header>
+<main class="routes">
 <p id="status" role="status" aria-live="polite"></p>
-<section class="overview" aria-label="概况" id="overview" hidden><div><span data-i18n="total">可访问行程</span><strong id="total">0</strong></div><div><span><i class="dot teal"></i> <span data-i18n="active">当前生效</span></span><strong id="active-total">0</strong></div><div><span><i class="dot amber"></i> <span data-i18n="draft">待我确认</span></span><strong id="draft-total">0</strong></div><div><span><i class="dot blue"></i> <span data-i18n="future">尚未生效</span></span><strong id="future-total">0</strong></div></section>
+<section class="overview" aria-label="概况" id="overview" hidden><span id="year"></span><strong id="total">0</strong><strong id="active-total">0</strong><strong id="draft-total">0</strong><strong id="future-total">0</strong></section>
 <section class="library" id="library" hidden>
-<div class="toolbar"><label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="search" type="search" aria-label="搜索"></label><label class="select-wrap"><span data-i18n="school">学校</span><select id="school"></select></label><label class="select-wrap"><span data-i18n="sort">排序</span><select id="sort"><option value="recent" data-i18n="recent">最近保存</option><option value="code" data-i18n="code">Run 编号</option></select></label></div>
+<div class="toolbar"><label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="search" type="search" aria-label="搜索" enterkeyhint="search"></label>
+<div class="filters"><label class="select-wrap"><span data-i18n="school">学校</span><select id="school"></select></label><label class="select-wrap"><span data-i18n="sort">排序</span><select id="sort"><option value="recent" data-i18n="recent">最近保存</option><option value="code" data-i18n="code">Run 编号</option></select></label></div></div>
 <div class="tabs-row"><div class="tabs" role="tablist"><button role="tab" aria-selected="true" data-filter="all"></button><button role="tab" aria-selected="false" data-filter="draft"></button><button role="tab" aria-selected="false" data-filter="active"></button><button role="tab" aria-selected="false" data-filter="future"></button></div><span class="list-count" id="count" aria-live="polite"></span></div>
-<div class="run-grid" id="runs"></div><div class="empty" id="empty" hidden><span class="empty-icon">⌕</span><h2 id="empty-title"></h2><p id="empty-text"></p><button class="secondary" id="clear" data-i18n="clear">清除筛选</button></div>
+<div class="run-grid" id="runs"></div>
+<div class="empty" id="empty" hidden><span class="empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 17h12V6c0-2-12-2-12 0v11Zm0-7h12M8 17v3m8-3v3M8 13h.01M16 13h.01"/></svg></span><h2 id="empty-title"></h2><p id="empty-text"></p><a class="btn btn-primary" id="empty-upload" href="/school-nav/upload" data-i18n="upload">上传路书</a><button class="btn btn-outline" id="clear" data-i18n="clear">清除筛选</button></div>
 </section>
-<footer><span class="lock-icon" aria-hidden="true">▣</span> <span data-i18n="footer">这里只显示当前用户有权限访问的 Run。</span></footer>
+<p class="privacy" data-i18n="footer">这里只显示你有权限访问的 Run。</p>
 </main>
+<nav class="bottom-nav" aria-label="Main"><a href="/school-nav/runs" aria-current="page"><span class="pill"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM18 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="M8 17h6a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h6"/></svg></span><span data-i18n="nav_routes">线路</span></a><a href="/school-nav/upload"><span class="pill"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5M12 18v-6m-3 3 3-3 3 3"/></svg></span><span data-i18n="nav_upload">上传</span></a><button type="button" id="account-open"><span class="pill"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></span><span data-i18n="nav_account">我的</span></button></nav>
+<dialog class="sheet" id="account" aria-labelledby="account-title"><div class="sheet-grip" aria-hidden="true"></div><div class="sheet-body">
+<div class="sheet-head"><h2 id="account-title" data-i18n="account">我的</h2><button type="button" class="btn btn-ghost" id="account-close" data-i18n="close">关闭</button></div>
+<dl><div><dt data-i18n="signed_in_as">登录账号</dt><dd id="me-email">—</dd></div><div><dt data-i18n="organization">运输局 · 公司</dt><dd id="me-org">—</dd></div><div><dt data-i18n="school_year">学年</dt><dd id="me-year">—</dd></div></dl>
+<p class="note" data-i18n="org_note">更改运输局或公司请联系平台管理员。</p>
+<button type="button" class="btn btn-outline btn-block" id="install" hidden data-i18n="install">安装到主屏幕</button>
+<p class="note" id="ios-install" hidden data-i18n="ios_install">在 Safari 中点“分享”按钮，再选“添加到主屏幕”，即可像 App 一样打开。</p>
+<button type="button" class="btn btn-outline btn-block" id="logout" data-i18n="logout">退出登录</button>
+</div></dialog>
 </body></html>
