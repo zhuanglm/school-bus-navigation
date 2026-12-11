@@ -745,11 +745,18 @@ def create_app(config=None):
 
     @app.get('/formats')
     def formats_page():
+        format_admin()
         return send_file(ROOT/'backend/web/formats.html')
 
     @app.get('/')
     def index():
-        return send_file(ROOT/'backend/web/index.html')
+        try:
+            format_admin()
+            can_manage_formats = True
+        except StoreError:
+            can_manage_formats = False
+        return render_template_string((ROOT/'backend/web/index.html').read_text(),
+                                      can_manage_formats=can_manage_formats)
 
     @app.get('/library')
     def library_page():
