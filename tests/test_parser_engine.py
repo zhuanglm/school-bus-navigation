@@ -81,6 +81,39 @@ def tricky_pdf():
     return stream.getvalue()
 
 
+def wide_note_pdf():
+    """Fictional stop with an effective date, and notes that start left of the description column."""
+    stream = BytesIO()
+    c = Canvas(stream, pagesize=(612, 792), invariant=1)
+    y = [760]
+
+    def text(value, x=10, bold=False):
+        c.setFont('Helvetica-Bold' if bold else 'Helvetica', 9)
+        c.drawString(x, y[0], value)
+
+    def row(*cells, bold=False):
+        for x, value in cells:
+            text(value, x=x, bold=bold)
+        y[0] -= 15
+
+    for value in ['Route Directions', 'Route: V00', 'Run: SYN.003 Description: AM DEMO Frequency: MTWRF',
+                  'Riders: 2 Stops: 2 Start Time: 7:00 AM End Time: 7:10 AM (10 min) Distance: 1 km',
+                  'Time Action Description (Load)(Crossing) Dir Distance']:
+        row((10, value))
+    row((10, '7:00 AM'), (85, 'Start'), (146, 'EXAMPLE RD'), (370, 'S'), (490, '0m'))
+    row((10, '7:01 AM'), (85, 'Stop 1'), (146, '1 EXAMPLE (2) Eff: 6/24/2024'), (490, '0m'), bold=True)
+    for name in ['Example, One', 'Example, Two']:
+        row((10, 'SYN:'), (85, '1'), (146, name))
+        # The first word lands in the action column (x < 138), as in a real route book.
+        row((134.6, 'REMOVE FROM V00, NEW STOPS ADDED ON V00/V01'))
+    row((10, '7:01 AM'), (85, 'Continue'), (146, 'EXAMPLE RD'), (370, 'S'), (490, '900 m'))
+    row((85, 'Right'), (146, 'SAMPLE CRES'), (370, 'W'), (490, '88.92 m'))
+    row((10, '7:05 AM'), (85, 'Stop 2'), (146, '2 SAMPLE (2)'), (490, '0m'), bold=True)
+    row((10, 'Generated: 2026-12-04 7:00 AM 1 of 1'))
+    c.save()
+    return stream.getvalue()
+
+
 class Pdf:
     def __init__(self, data):
         self.data = data
@@ -131,6 +164,18 @@ class GoldenTest(unittest.TestCase):
         self.assertEqual(len(doc['warnings']), 1)
         self.assertTrue(any('orphan note' in i for i in run['issues']))
 
+
+    def test_a_wide_note_under_a_dated_stop_is_a_note_not_a_move(self):
+        doc = self.assertSameAsDevelopmentParser(wide_note_pdf())
+        run = doc['runs'][0]
+        stop = run['stops'][0]
+        self.assertEqual((stop['name'], stop['load']), ('1 EXAMPLE', 2))
+        self.assertIn('Eff: 6/24/2024', stop['raw'])
+        self.assertEqual([st['notes'] for st in stop['students']],
+                         [['REMOVE FROM V00, NEW STOPS ADDED ON V00/V01']] * 2)
+        moves = [(m['action'], m['road']) for m in run['steps'] if m['kind'] == 'move']
+        self.assertEqual(moves, [('Start', 'EXAMPLE RD'), ('Continue', 'EXAMPLE RD'), ('Right', 'SAMPLE CRES')])
+        self.assertEqual(run['issues'], [])
 
 class BusPlannerTest(unittest.TestCase):
     def test_synthetic_browser_print_parses_and_passes_every_check(self):

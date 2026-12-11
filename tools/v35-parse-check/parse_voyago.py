@@ -96,8 +96,8 @@ def parse(path):
                     st = dict(school=school, grade=grade, name=name, flags=flags, notes=[], page=pn)
                     if not run['stops']: run['issues'].append(f'p{pn} student before any stop'); continue
                     run['stops'][-1]['students'].append(st); last_student = st; last_row='student'; continue
-                # note line: regular font, starts at desc column ~146, nothing in other cols
-                if not ln['bold'] and 142 <= ws[0]['x0'] < 160 and not c['time'] and not c['action']:
+                # note line: regular font, starts at desc column ~146 (a wider note from ~134), no time
+                if not ln['bold'] and 130 <= ws[0]['x0'] < 160 and not c['time']:
                     if last_student is None or last_row not in ('student','note'):
                         run['issues'].append(f'p{pn} orphan note: {t[:50]}'); continue
                     last_student['notes'].append(t); last_row='note'; continue
@@ -129,7 +129,7 @@ def parse(path):
     for r in doc['runs']:
         for s in r['stops']:
             raw = s['raw']; crossing = False; load=None
-            m = re.search(r'\s*\((\d+)\)\s*(\(C\))?\s*$', raw)
+            m = re.search(r'\s*\((\d+)\)\s*(\(C\))?\s*(?:Eff:.*)?$', raw)
             if m:
                 load = int(m.group(1)); crossing = bool(m.group(2)); name = raw[:m.start()].strip()
             else:

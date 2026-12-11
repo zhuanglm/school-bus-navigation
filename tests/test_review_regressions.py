@@ -259,6 +259,23 @@ class SegmentReasonTest(RegressionCase, unittest.TestCase):
         self.assertTrue(issue['roads'][0]['bridged'])
         self.assertEqual(self.open('MISSING_ROAD'), [])
 
+    def test_a_step_without_a_distance_is_still_bridged_and_left_for_review(self):
+        nowhere = dict(move(3, 'Left', 'NOWHERE LANE', 'NW', None), dist='')
+        self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'NE', 100),
+                                        nowhere, stop(2, 4, '')])
+        self.pin(0, A, 'a')
+        self.pin(1, C, 'b')
+        self.drain()
+        # Only the length comparison is skipped: the leg is drawn, says why, and never passes on its own.
+        [segment] = self.view()['run']['map']['segments']
+        self.assertTrue(segment['bridge']['distance_incomplete'])
+        self.assertIsNone(segment['bridge']['deviation_m'])
+        self.assertEqual(segment['bridge']['skipped'], ['EXAMPLE RD', 'NOWHERE LANE'])
+        self.assertGreater(len(segment['bridge']['coordinates']), 2)
+        self.assertNotEqual(segment.get('distance_state'), 'NORMAL')
+        self.assertEqual(self.open('MISSING_ROAD'), [])
+        self.assertTrue([c for c in self.open() if c.blocking])
+
     def test_a_direction_that_does_not_fit_the_map_is_shown_with_what_the_map_has(self):
         self.save(['FIRST', 'SECOND'], [stop(1, 1, ''), move(2, 'Continue', 'EXAMPLE RD', 'SW', 200), stop(2, 3, '')])
         self.pin(0, A, 'a')
