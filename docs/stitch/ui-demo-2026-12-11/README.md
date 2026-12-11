@@ -6,4 +6,4 @@ Google Stitch 导出的静态演示页面，仅作布局、组件和状态样式
 - 页面之间的链接是占位路径，不能直接作为路由。
 - 图标：`app_icon_school_bus_navigation`、`ui_icon_set_*`。
 
-实现时以 PRD 为准，演示稿未体现的要求见 [../UI-REVIEW-NOTES.md](../UI-REVIEW-NOTES.md)。
+实现时以 PRD 为准，演示稿未体现的要求见 [统一 UI 设计文档](../../UI-DESIGN.md)。
