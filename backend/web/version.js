@@ -43,10 +43,10 @@ const approvalWords={
  fr:{title:'Trajet complet',checks:{turn_restriction_relations:'restrictions de virage',vehicle_dimensions:'dimensions du véhicule'},items:{points_resolved:'Positions : normales automatiquement ou traitées',not_yet_verified:'Vérifications non encore faites (listées, non bloquantes)',segments_checked:'Tous les tronçons vérifiés pour le contenu actuel',no_blocking_issues:'Aucun problème bloquant ouvert',access:'Vous avez accès à ce trajet',effective_date_confirmed:'Date d’entrée en vigueur confirmée'},effective:'Date d’entrée en vigueur (vide = aujourd’hui)',approve:'Approuver le trajet',approving:'Approbation…',approved:'Approuvé et figé.',pending:(d,tz)=>`Approuvé pour le ${d} (${tz}). Activation manuelle requise à partir de cette date.`,activate:'Activer cette version',not_yet:(d)=>`Impossible d’activer avant le ${d}.`,activated:'Activé.',edit:'Modifier (créer un brouillon)',edit_hint:'Les modifications vont dans votre brouillon ; cette version reste inchangée.',blocked:'Pas encore prêt :',baseline:'La version en vigueur a changé. Rouvrez puis approuvez de nouveau.',failed:'Échec. Réessayez.',frozen:'Version figée : contenu non modifiable directement.'}
 };
 async function loadApproval(){
- const res=await fetch(`../api/versions/${encodeURIComponent(id)}/approval`,{cache:'no-store'});approval=res.ok?await res.json():null;renderApproval();
+ const res=await fetch(`/school-nav/api/versions/${encodeURIComponent(id)}/approval`,{cache:'no-store'});approval=res.ok?await res.json():null;renderApproval();
 }
 async function approvalPost(path,body,headers){
- const res=await fetch(`../api/versions/${encodeURIComponent(id)}/${path}`,{method:'POST',headers:Object.assign({'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},headers||{}),body:JSON.stringify(body||{})});
+ const res=await fetch(`/school-nav/api/versions/${encodeURIComponent(id)}/${path}`,{method:'POST',headers:Object.assign({'Content-Type':'application/json','Idempotency-Key':crypto.randomUUID()},headers||{}),body:JSON.stringify(body||{})});
  return [res,await res.json().catch(()=>({}))];
 }
 function renderApproval(){
@@ -66,7 +66,7 @@ function renderApproval(){
  if(approval.lifecycle_state==='PENDING_EFFECTIVE'){box.append(node('p',A.pending(approval.effective_from,approval.timezone)));
   const act=node('button',A.activate);act.type='button';act.disabled=!approval.can_activate;if(!approval.can_activate)box.append(node('p',A.not_yet(approval.effective_from),'hint'));
   act.onclick=async()=>{const [res,data]=await approvalPost('activate',{expected_active_version_id:approval.active_version_id});approvalMsg=res.ok?A.activated:data.error==='baseline_changed'?A.baseline:A.failed;approvalError=!res.ok;await fetchView();await loadApproval();};box.append(act);}
- const edit=node('button',A.edit);edit.type='button';edit.onclick=async()=>{const [res,data]=await approvalPost('revisions');if(res.ok)location.href=`version?id=${encodeURIComponent(data.version_id)}`;else{approvalMsg=A.failed;approvalError=true;renderApproval();}};
+ const edit=node('button',A.edit);edit.type='button';edit.onclick=async()=>{const [res,data]=await approvalPost('revisions');if(res.ok)location.href=`/school-nav/version?id=${encodeURIComponent(data.version_id)}`;else{approvalMsg=A.failed;approvalError=true;renderApproval();}};
  box.append(node('p',A.edit_hint,'hint'),edit);
 }
 function goToStopReview(stop){
@@ -81,7 +81,7 @@ function refreshReview(){
  mapSection?.updateReview(window.pointReview.marks(view,ctx));
 }
 async function fetchView(){
- const res=await fetch(`../api/versions/${encodeURIComponent(id)}`,{cache:'no-store'});
+ const res=await fetch(`/school-nav/api/versions/${encodeURIComponent(id)}`,{cache:'no-store'});
  if(!res.ok)throw new Error('load_failed');view=await res.json();render();if(view.version.editable)loadApproval();
 }
 // While a recheck is queued or running, show its progress from this version's own check status, then reload once.
@@ -96,7 +96,7 @@ async function watchChecks(atLoad){
  watching=true;let seen=!atLoad;  // after a change the results are reloaded even if the check already finished
  try{for(let i=0;i<120;i++){
    rewatch=false;
-   const res=await fetch(`../api/versions/${encodeURIComponent(id)}/checks`,{cache:'no-store'});if(!res.ok)break;
+   const res=await fetch(`/school-nav/api/versions/${encodeURIComponent(id)}/checks`,{cache:'no-store'});if(!res.ok)break;
    const data=await res.json(),P=w().progress,job=data.jobs.find(j=>j.state==='RUNNING')||data.jobs.find(j=>j.state==='QUEUED');
    if(!job&&rewatch){seen=true;await new Promise(r=>setTimeout(r,500));continue;}
    if(!job){if(seen){showProgress('done',P.done);await fetchView();setTimeout(()=>{if(!watching)showProgress(null);},6000);}else showProgress(null);break;}
@@ -110,8 +110,8 @@ async function watchChecks(atLoad){
 }
 async function load(){
  setStatus('loading');
- try{const res=await fetch(`../api/versions/${encodeURIComponent(id)}`,{cache:'no-store'});
-  if(res.status===401){location.href='login';return;}
+ try{const res=await fetch(`/school-nav/api/versions/${encodeURIComponent(id)}`,{cache:'no-store'});
+  if(res.status===401){location.href='/school-nav/login';return;}
   const body=await res.json().catch(()=>({}));
   if(!res.ok)throw new Error(res.status===404?'not_found':body.error==='storage_disabled'?'storage':'load_failed');
   view=body;setStatus('');render();loadApproval();if(view.version.editable)watchChecks(true);  // a check may already be running
@@ -123,7 +123,7 @@ $('#vehicle-form').onsubmit=async e=>{
  e.preventDefault();const msg=$('#vehicle-msg'),button=$('#vehicle-save');button.disabled=true;msg.className='hint';msg.textContent=w().saving;
  // The same key is reused on retry so a lost response cannot apply the change twice.
  idemKey=idemKey||crypto.randomUUID();
- try{const res=await fetch(`../api/versions/${encodeURIComponent(id)}/vehicle`,{method:'PUT',headers:{'Content-Type':'application/json','If-Match':`"${view.version.draft_revision}"`,'Idempotency-Key':idemKey},body:JSON.stringify(vehicleChoice())});
+ try{const res=await fetch(`/school-nav/api/versions/${encodeURIComponent(id)}/vehicle`,{method:'PUT',headers:{'Content-Type':'application/json','If-Match':`"${view.version.draft_revision}"`,'Idempotency-Key':idemKey},body:JSON.stringify(vehicleChoice())});
   const body=await res.json().catch(()=>({}));
   if(res.status===412){idemKey=null;await load();msg.textContent=w().conflict;msg.className='error';return;}
   if(res.status===409){msg.textContent=w().frozen;msg.className='error';return;}
@@ -133,5 +133,5 @@ $('#vehicle-form').onsubmit=async e=>{
  finally{button.disabled=false;}
 };
 $('#language').onchange=e=>{lang=e.target.value;render();renderApproval();};
-$('#logout').onclick=async()=>{await fetch('../api/logout',{method:'POST'}).catch(()=>{});location.href='login';};
+$('#logout').onclick=async()=>{await fetch('/school-nav/api/logout',{method:'POST'}).catch(()=>{});location.href='/school-nav/login';};
 render();load();

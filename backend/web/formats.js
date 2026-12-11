@@ -45,7 +45,7 @@ const btn=(text,cls,fn)=>{const b=el('button',text,cls);b.type='button';b.onclic
 let trialFor=null,lastTrial=null;
 
 async function api(path,opts={}){
-  const res=await fetch('../api/'+path,opts);
+  const res=await fetch('/school-nav/api/'+path,opts);
   let body={};try{body=await res.json();}catch{}
   if(!res.ok){const e=new Error(body.error||'error');e.body=body;throw e;}
   return body;
@@ -95,9 +95,9 @@ function render(formats){
   }
 }
 function stateCell(state){const td=el('td');if(state)td.append(el('span',W().state[state],'fmt-badge'+(state==='ENABLED'?' on':'')));return td;}
-function exportBtn(id){const a=el('a',W().export,'secondary');a.href='../api/formats/'+encodeURIComponent(id)+'/yaml';a.setAttribute('download','');return a;}
+function exportBtn(id){const a=el('a',W().export,'secondary');a.href='/school-nav/api/formats/'+encodeURIComponent(id)+'/yaml';a.setAttribute('download','');return a;}
 async function editAs(id){
-  try{const res=await fetch('../api/formats/'+encodeURIComponent(id)+'/yaml');if(!res.ok)throw new Error('error');$('#yaml').value=await res.text();$('#import-card').scrollIntoView();}
+  try{const res=await fetch('/school-nav/api/formats/'+encodeURIComponent(id)+'/yaml');if(!res.ok)throw new Error('error');$('#yaml').value=await res.text();$('#import-card').scrollIntoView();}
   catch{status(W().error,true);}
 }
 async function act(id,what,question){
@@ -175,5 +175,5 @@ function confirmBox(tr){
 }
 
 $('#language').onchange=e=>{lang=e.target.value;localStorage.setItem('lang',lang);i18n();load();if(lastTrial)showTrial(lastTrial);};
-$('#logout').onclick=async()=>{await fetch('../api/logout',{method:'POST'}).catch(()=>{});location.href='login';};
+$('#logout').onclick=async()=>{await fetch('/school-nav/api/logout',{method:'POST'}).catch(()=>{});location.href='/school-nav/login';};
 i18n();load();

@@ -13,7 +13,7 @@ function when(iso){if(!iso)return '—';const d=new Date(iso);return isNaN(d)?is
 // One card per trip identity. The badge shows the active version when there is one; the caller's drafts and future versions are listed separately so they are never confused with it.
 function states(c){const s=[];if(c.drafts.length)s.push('draft');if(c.active)s.push('active');if(c.pending.length)s.push('future');return s;}
 function primary(c){if(c.active)return ['active',c.active];if(c.drafts.length)return ['draft',c.drafts[c.drafts.length-1]];return ['future',c.pending[0]];}
-function link(label,id,cls){const a=node('a',label,cls);a.href=`version?id=${encodeURIComponent(id)}`;return a;}
+function link(label,id,cls){const a=node('a',label,cls);a.href=`/school-nav/version?id=${encodeURIComponent(id)}`;return a;}
 function card(c){
  const [state,v]=primary(c),el=node('article',undefined,'run-card');el.setAttribute('aria-label',`${c.run} ${w()[LABEL[state]]}`);
  const head=node('div',undefined,'card-head'),left=node('div'),title=node('div',undefined,'run-title');title.append(node('h2',c.run));left.append(title,node('p',c.schools.join(' · ')||'—','school-name'));
@@ -22,12 +22,12 @@ function card(c){
  const context=node('div',undefined,'context');context.append(node('span',`${w().route} ${c.main_route}`));
  const many=c.drafts.length>1;for(const d of c.drafts){const progress=node('div',undefined,'progress'),bar=node('span',undefined,'progress-bar'),fill=node('span');fill.style.width=`${d.points_total?(d.points_resolved??d.points_confirmed)/d.points_total*100:0}%`;bar.append(fill);progress.append(bar,node('span',`${c.active||many?w().revision(d.version_no)+' · ':''}${w().confirmed(d.points_resolved??d.points_confirmed,d.points_total)}`));context.append(progress);if(d.open_blocking_issues)context.append(node('span',w().issues(d.open_blocking_issues),'future-date'));}
  for(const f of c.pending)context.append(node('span',w().effective(f.effective_from||'—'),'future-date'));
- for(const a of c.archived||[]){const old=node('a',w().archived(a.version_no),'history-link');old.href=`version?id=${encodeURIComponent(a.version_id)}`;context.append(old);}
+ for(const a of c.archived||[]){const old=node('a',w().archived(a.version_no),'history-link');old.href=`/school-nav/version?id=${encodeURIComponent(a.version_id)}`;context.append(old);}
  if(c.active&&!c.drafts.length)context.append(node('span',w().all_confirmed));
  const foot=node('div',undefined,'card-footer'),saved=node('span',w().saved,'saved-at');saved.append(node('strong',when(c.last_saved_at)));const actions=node('div',undefined,'card-actions');
  if(c.active)actions.append(link(w().view,c.active.version_id,c.drafts.length?'text-button':'secondary'));for(const f of c.pending)actions.append(link(w().view_future(f.version_no),f.version_id,'text-button'));
  for(const d of c.drafts)actions.append(link(many?w().review_n(d.version_no):w().review,d.version_id,'primary'));
- if(c.active&&!c.drafts.length){const edit=node('button',w().edit,'text-button');edit.type='button';edit.onclick=async()=>{edit.disabled=true;try{const res=await fetch(`../api/versions/${encodeURIComponent(c.active.version_id)}/revisions`,{method:'POST',headers:{'Idempotency-Key':crypto.randomUUID()}});const data=await res.json();if(!res.ok)throw new Error();location.href=`version?id=${encodeURIComponent(data.version_id)}`;}catch(e){edit.disabled=false;$('#status').textContent=w().failed;$('#status').className='error';}};actions.prepend(edit);}
+ if(c.active&&!c.drafts.length){const edit=node('button',w().edit,'text-button');edit.type='button';edit.onclick=async()=>{edit.disabled=true;try{const res=await fetch(`/school-nav/api/versions/${encodeURIComponent(c.active.version_id)}/revisions`,{method:'POST',headers:{'Idempotency-Key':crypto.randomUUID()}});const data=await res.json();if(!res.ok)throw new Error();location.href=`/school-nav/version?id=${encodeURIComponent(data.version_id)}`;}catch(e){edit.disabled=false;$('#status').textContent=w().failed;$('#status').className='error';}};actions.prepend(edit);}
  foot.append(saved,actions);el.append(head,meta,context,foot);return el;
 }
 function render(){
@@ -45,8 +45,8 @@ function render(){
 }
 async function load(){
  $('#status').textContent=w().loading;$('#status').className='';
- try{const res=await fetch('../api/library',{headers:{Accept:'application/json'}});
-  if(res.status===401){location.href='login';return;}
+ try{const res=await fetch('/school-nav/api/library',{headers:{Accept:'application/json'}});
+  if(res.status===401){location.href='/school-nav/login';return;}
   const body=await res.json().catch(()=>({}));
   if(!res.ok)throw new Error(body.error==='storage_disabled'?'storage':'failed');
   cards=body.runs||[];loaded=true;$('#status').textContent='';$('#overview').hidden=false;$('#library').hidden=false;render();
@@ -56,5 +56,5 @@ $('#language').onchange=e=>{lang=e.target.value;if(loaded)render();else if($('#s
 $('#search').addEventListener('input',render);$('#school').onchange=render;$('#sort').onchange=render;
 for(const b of document.querySelectorAll('[data-filter]'))b.onclick=()=>{filter=b.dataset.filter;for(const tab of document.querySelectorAll('[data-filter]'))tab.setAttribute('aria-selected',String(tab===b));render();};
 $('#clear').onclick=()=>{$('#search').value='';$('#school').value='all';filter='all';for(const tab of document.querySelectorAll('[data-filter]'))tab.setAttribute('aria-selected',String(tab.dataset.filter==='all'));render();};
-$('#logout').onclick=async()=>{await fetch('../api/logout',{method:'POST'}).catch(()=>{});location.href='login';};
+$('#logout').onclick=async()=>{await fetch('/school-nav/api/logout',{method:'POST'}).catch(()=>{});location.href='/school-nav/login';};
 render();load();

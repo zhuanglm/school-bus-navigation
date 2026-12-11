@@ -18,7 +18,7 @@ from backend.db.schema import oidc_login_states, org_memberships, user_identitie
 from backend.db.seed import seed
 from storage_helpers import StorageCase, make_cipher
 
-BASE = 'https://example.test/school-nav/upload'
+BASE = 'https://example.test/school-nav'
 ORIGIN = {'Origin': 'https://example.test'}
 FIELDS = {'authority': 'OSTA', 'operator': 'VOYAGO', 'vehicle_body_group': 'MINIBUS', 'wheelchair_accessible': 'true'}
 CLIENT_ID = 'client-123.apps.googleusercontent.com'
@@ -109,7 +109,7 @@ class SignInTest(StorageCase, unittest.TestCase):
         """Start, let Google answer with these claims, and return the callback response."""
         query = self.start(client)
         self.assertEqual(query['code_challenge_method'], ['S256'])
-        self.assertEqual(query['redirect_uri'], ['https://example.test/school-nav/upload/auth/google/callback'])
+        self.assertEqual(query['redirect_uri'], ['https://example.test/school-nav/auth/google/callback'])
         self.google.claims = dict(sub=sub, email=email, name=name, nonce=query['nonce'][0])
         self.google.overrides = overrides
         return self.get('/auth/google/callback?state=%s&code=c' % query['state'][0], client)
@@ -129,7 +129,7 @@ class SignInTest(StorageCase, unittest.TestCase):
         csrf, options = self.companies(client, token)
         response = self.post('/register', client, data={'csrf': csrf, 't': token, 'company': options[company]})
         self.assertEqual(response.status_code, 303, response.data)
-        self.assertEqual(response.headers['Location'], '/school-nav/upload/')
+        self.assertEqual(response.headers['Location'], '/school-nav/runs')
         return response
 
     def count(self, table):
@@ -147,7 +147,7 @@ class SignInTest(StorageCase, unittest.TestCase):
         users_before = self.count(users)
         self.assertEqual(self.get('/api/context').status_code, 401)
         response = self.google_round()
-        self.assertTrue(response.headers['Location'].startswith('/school-nav/upload/register?t='))
+        self.assertTrue(response.headers['Location'].startswith('/school-nav/register?t='))
         # No account exists until the company is chosen.
         self.assertEqual(self.count(users), users_before)
         self.assertEqual(self.count(user_sessions), 0)
@@ -185,19 +185,19 @@ class SignInTest(StorageCase, unittest.TestCase):
         first = self.login_of('sub-1')
         fresh = self.app.test_client()
         response = self.google_round(email='changed@example.com', name='Ann B', client=fresh)
-        self.assertEqual((response.status_code, response.headers['Location']), (303, '/school-nav/upload/'))
+        self.assertEqual((response.status_code, response.headers['Location']), (303, '/school-nav/runs'))
         self.assertEqual(self.login_of('sub-1'), first)
         with self.engine.connect() as conn:
             self.assertEqual(conn.execute(select(user_identities.c.email)).scalar(), 'changed@example.com')
         # No e-mail at all still signs in the same user.
         response = self.google_round(email=None, name=None, client=self.app.test_client())
-        self.assertEqual(response.headers['Location'], '/school-nav/upload/')
+        self.assertEqual(response.headers['Location'], '/school-nav/runs')
         self.assertEqual(self.count(user_identities), 1)
 
     def test_another_sub_with_the_same_email_is_another_user(self):
         self.register()
         response = self.google_round(sub='sub-2', client=self.app.test_client())
-        self.assertTrue(response.headers['Location'].startswith('/school-nav/upload/register?t='))
+        self.assertTrue(response.headers['Location'].startswith('/school-nav/register?t='))
         self.register(sub='sub-2', client=self.app.test_client())
         self.assertNotEqual(self.login_of('sub-1'), self.login_of('sub-2'))
 
@@ -287,7 +287,7 @@ class SignInTest(StorageCase, unittest.TestCase):
         with self.engine.begin() as conn:
             conn.execute(update(user_sessions).values(expires_at='2000-01-01T00:00:00Z'))
         self.assertEqual(self.get('/api/context', other).status_code, 401)
-        self.assertEqual(self.get('/', other).status_code, 302)
+        self.assertEqual(self.get('/upload', other).status_code, 302)
 
     def test_writes_need_same_origin(self):
         self.register()
@@ -337,7 +337,7 @@ class SignInTest(StorageCase, unittest.TestCase):
 
     def test_format_navigation_is_hidden_for_google_user_and_unique_for_admin(self):
         self.register()
-        self.assertNotIn(b'id="formats-link"', self.get('/').data)
+        self.assertNotIn(b'id="formats-link"', self.get('/upload').data)
         self.assertEqual(self.get('/formats').status_code, 403)
         self.assertEqual(self.get('/api/formats').status_code, 403)
         admin = self.app.test_client()
@@ -345,8 +345,39 @@ class SignInTest(StorageCase, unittest.TestCase):
         csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
         self.assertEqual(self.post('/login', admin, data={'csrf': csrf, 'username': 'raymond',
                                                        'password': PASSWORD}).status_code, 303)
-        self.assertEqual(self.get('/', admin).data.count(b'id="formats-link"'), 1)
+        self.assertEqual(self.get('/upload', admin).data.count(b'id="formats-link"'), 1)
         self.assertEqual(self.get('/formats', admin).status_code, 200)
+
+    def test_canonical_pages_and_legacy_links(self):
+        for old, new in (('/upload/login', 'login'), ('/upload/register?t=abc', 'register?t=abc'),
+                         ('/upload/', 'upload'), ('/upload/library', 'runs'),
+                         ('/upload/version?id=v1', 'version?id=v1'), ('/library', 'runs'),
+                         ('/upload/style.css', 'assets/style.css')):
+            with self.subTest(old=old):
+                r = self.get(old)
+                self.assertEqual(r.status_code, 307)
+                self.assertEqual(r.headers['Location'], '/school-nav/' + new)
+        self.assertEqual(self.post('/upload/login').status_code, 307)
+        self.assertEqual(self.get('/upload/https://evil.test').status_code, 404)
+        self.assertEqual(self.get('/runs').headers['Location'], '/school-nav/login')
+        self.assertEqual(self.get('/assets/style.css').status_code, 200)
+        login = self.get('/login').data
+        self.assertIn(b'/school-nav/auth/google/start', login)
+        self.assertIn(b'action="/school-nav/login"', login)
+        self.register()
+        for path in ('/runs', '/upload'):
+            self.assertEqual(self.get(path).status_code, 200)
+        self.assertIn(b'href="/school-nav/runs"', self.get('/upload').data)
+        self.assertIn(b'/school-nav/assets/app.js', self.get('/upload').data)
+
+    def test_preexisting_legacy_google_callback_uses_original_redirect_uri(self):
+        q = self.start()
+        self.google.claims = dict(sub='legacy-sub', nonce=q['nonce'][0])
+        r = self.get('/upload/auth/google/callback?state=%s&code=legacy' % q['state'][0])
+        self.assertEqual(r.status_code, 303)
+        self.assertTrue(r.headers['Location'].startswith('/school-nav/register?t='))
+        self.assertEqual(self.google.exchanges[-1]['redirect_uri'],
+                         'https://example.test/school-nav/upload/auth/google/callback')
 
     def test_admin_password_login_still_works(self):
         page = self.get('/login')
@@ -400,7 +431,7 @@ class SignInTest(StorageCase, unittest.TestCase):
         app = self.new_app(GOOGLE_CLIENT_SECRET='')
         client = app.test_client()
         page = self.get('/login', client)
-        self.assertNotIn(b'href="/school-nav/upload/auth/google/start"', page.data)
+        self.assertNotIn(b'href="/school-nav/auth/google/start"', page.data)
         self.assertEqual(self.get('/auth/google/start', client).status_code, 503)
 
 

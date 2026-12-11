@@ -43,14 +43,14 @@ if(d.same_as)box.append(el('p',D.same_as(d.same_as),'hint'));
 function saveRow(r){const row=el('div',undefined,'run-save'),button=el('button',t('save_run')),msg=el('span',r._saveMsg?(r._saveMsg==='kept'?(diffWords[lang]||diffWords.en).kept:t(r._saveMsg)):t('save_hint'),'hint');button.type='button';row.id='run-save-'+data.runs.indexOf(r);
 if(r._matching){row.append(el('span',(matchWords[lang]||matchWords.en).checking,'hint'));return row;}
 if(r._matchError){button.textContent=(matchWords[lang]||matchWords.en).retry;button.onclick=()=>compareRun(r);row.append(el('span',words[lang][r._matchMessage]?t(r._matchMessage):(matchWords[lang]||matchWords.en).failed,'error'),button);return row;}
-if(r._saved){const link=el('a',t(r._frozen?'open_approved':'open_saved'));link.href='version?id='+encodeURIComponent(r._saved);row.append(msg,link);return row;}
+if(r._saved){const link=el('a',t(r._frozen?'open_approved':'open_saved'));link.href='/school-nav/version?id='+encodeURIComponent(r._saved);row.append(msg,link);return row;}
 if(r._saveMsg==='kept'){row.append(msg);return row;}
 if(r.status==='parse_failed'){button.disabled=true;msg.textContent=t('run_parse_failed');}
 const submit=async(decision,buttons)=>{if(!currentJob)return;buttons.forEach(b=>b.disabled=true);msg.textContent=t('saving');msg.className='hint';
 // One key per save attempt of this Run and choice: a retry after a lost response returns the original receipt.
 const keyName=decision?'_decisionKey':'_saveKey';r[keyName]=r[keyName]||crypto.randomUUID();
-try{const index=data.runs.indexOf(r),response=await fetch(`../api/jobs/${encodeURIComponent(currentJob.id)}/runs/${index}/save`,{method:'POST',headers:{'Content-Type':'application/json','X-Job-Token':currentJob.token,'Idempotency-Key':r[keyName]},body:JSON.stringify({body_group:r.vehicle.body_group,wheelchair_accessible:r.vehicle.wheelchair_accessible,decision,baseline_version_id:decision?r._diff.baseline_version_id:undefined})});
-if(response.status===401){location.href='login';return;}const body=await response.json();if(!response.ok)throw new Error(body.error);
+try{const index=data.runs.indexOf(r),response=await fetch(`/school-nav/api/jobs/${encodeURIComponent(currentJob.id)}/runs/${index}/save`,{method:'POST',headers:{'Content-Type':'application/json','X-Job-Token':currentJob.token,'Idempotency-Key':r[keyName]},body:JSON.stringify({body_group:r.vehicle.body_group,wheelchair_accessible:r.vehicle.wheelchair_accessible,decision,baseline_version_id:decision?r._diff.baseline_version_id:undefined})});
+if(response.status===401){location.href='/school-nav/login';return;}const body=await response.json();if(!response.ok)throw new Error(body.error);
 if(body.outcome==='NEEDS_DECISION'&&body.baseline_changed){r._decisionKey=null;r._saveKey=null;r._baselineChanged=true;r._diff=body.differences;if(!r._diff)r._saveMsg='baseline_gone';render();return;}  // never act on an unseen baseline
 if(body.outcome==='NEEDS_DECISION'){r._match='changed';r._diff=body.differences;render();return;}
 r._match=body.outcome==='KEPT'?'kept':body.outcome==='CREATED'?'saved':'same';
@@ -65,8 +65,8 @@ const matchWords={zh:{saved:'已保存草稿',kept:'已保留原有 · 本次未
 async function compareRun(r){
  const job=currentJob;if(!job||r.status==='parse_failed')return;
  r._matching=true;r._matchError=false;render();
- try{const index=data.runs.indexOf(r),response=await fetch(`../api/jobs/${encodeURIComponent(job.id)}/runs/${index}/compare`,{method:'POST',headers:{'Content-Type':'application/json','X-Job-Token':job.token,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({body_group:r.vehicle.body_group,wheelchair_accessible:r.vehicle.wheelchair_accessible})});
- if(response.status===401){location.href='login';return;}const body=await response.json();if(!response.ok)throw new Error(body.error);
+ try{const index=data.runs.indexOf(r),response=await fetch(`/school-nav/api/jobs/${encodeURIComponent(job.id)}/runs/${index}/compare`,{method:'POST',headers:{'Content-Type':'application/json','X-Job-Token':job.token,'Idempotency-Key':crypto.randomUUID()},body:JSON.stringify({body_group:r.vehicle.body_group,wheelchair_accessible:r.vehicle.wheelchair_accessible})});
+ if(response.status===401){location.href='/school-nav/login';return;}const body=await response.json();if(!response.ok)throw new Error(body.error);
  if(currentJob!==job)return;
  r._match=body.outcome==='NEEDS_DECISION'?'changed':body.outcome==='NEW'?'NEW':'same';
  if(body.outcome==='NEEDS_DECISION')r._diff=body.differences;
@@ -81,7 +81,7 @@ const ops=orgContext.operators.filter(x=>(x.authorities||[]).includes(a.value)),
 }
 $('#authority').onchange=fillOrg;$('#operator').onchange=fillOrg;
 async function loadOrgContext(){orgContext=null;$('#submit').disabled=true;$('#org-retry').hidden=true;status('context_loading');
-try{const response=await fetch('../api/context');if(response.status===401){location.href='login';return;}if(!response.ok)throw new Error('context_failed');const context=await response.json();if(!context.authorities?.length||!context.operators?.length)throw new Error('context_failed');orgContext=context;$('#authority').replaceChildren();$('#operator').replaceChildren();fillOrg();statusKey='';$('#status').textContent='';$('#status').className='';}
+try{const response=await fetch('/school-nav/api/context');if(response.status===401){location.href='/school-nav/login';return;}if(!response.ok)throw new Error('context_failed');const context=await response.json();if(!context.authorities?.length||!context.operators?.length)throw new Error('context_failed');orgContext=context;$('#authority').replaceChildren();$('#operator').replaceChildren();fillOrg();statusKey='';$('#status').textContent='';$('#status').className='';}
 catch(error){orgContext=null;status('context_failed',true);$('#org-retry').hidden=false;}
 finally{$('#submit').disabled=busy||!orgContext;}}
 $('#org-retry').onclick=loadOrgContext;
@@ -93,7 +93,7 @@ const r=all[selected],panel=$('#details');panel.replaceChildren();panel.append(e
 if(r.error){panel.append(el('p',t('error')));return;}
 panel.append(contextBox(r));
 r.reviewStopLabel=()=>({zh:r._saved?'打开路线，确认站点':'先保存路线，开始确认站点',en:r._saved?'Open route to confirm stops':'Save route to start confirming stops',fr:r._saved?'Ouvrir le trajet pour confirmer':'Enregistrer pour commencer la confirmation'})[lang];
-r.onReviewStop=()=>{if(r._saved){location.href='version?id='+encodeURIComponent(r._saved);return;}const row=document.getElementById('run-save-'+data.runs.indexOf(r));if(row){row.scrollIntoView({behavior:'smooth',block:'center'});row.querySelector('button')?.focus({preventScroll:true});}};
+r.onReviewStop=()=>{if(r._saved){location.href='/school-nav/version?id='+encodeURIComponent(r._saved);return;}const row=document.getElementById('run-save-'+data.runs.indexOf(r));if(row){row.scrollIntoView({behavior:'smooth',block:'center'});row.querySelector('button')?.focus({preventScroll:true});}};
 panel.append(window.routeMap(r,lang));
 panel.append(el('h3',t('stops')),table(['#',t('time'),t('location'),t('count')],r.stops.map(s=>[s.seq,s.time,s.name,s.load])));
 panel.append(details(t('checks'),JSON.stringify({numeric_checks_pass:r.checks.ok,parser_issues:r.parser_issue_count,document_warnings:data.document_warning_count,issues:r.checks.issues,warnings:r.checks.warnings},null,2)));
@@ -101,8 +101,8 @@ panel.append(el('h3',t('steps')),table([t('step'),t('action'),t('location'),t('d
 const studentsBox=el('details');studentsBox.append(el('summary',t('students')));for(const stop of r.stops.filter(s=>s.student_summary?.total)){studentsBox.append(el('h4',`${stop.seq}. ${stop.name}`));studentsBox.append(window.routeStudentSummary(stop.student_summary,lang));}panel.append(studentsBox);}
 $('#language').onchange=e=>{lang=e.target.value;document.documentElement.lang=lang;document.querySelectorAll('[data-i18n]').forEach(n=>n.textContent=t(n.dataset.i18n));if(statusKey)status(statusKey,$('#status').classList.contains('error'));render();};
 $('#form').onsubmit=async e=>{e.preventDefault();if(busy)return;const file=$('#file').files[0];if(!file){status('file_required',true);return;}if(file.size>5*1024*1024){status('file_too_large',true);return;}if(!$('#vehicle-body').value){status('vehicle_body_group_required',true);return;}if(!$('#authority').value||!$('#operator').value){status('organization_required',true);return;}busy=true;$('#submit').disabled=true;$('#results').hidden=true;data=null;status('busy');
-try{const body=new FormData();body.append('file',file);for(const name of ['authority','operator','vehicle_body_group','wheelchair_accessible'])body.append(name,$('#form').elements[name].value);const response=await fetch('../api/uploads',{method:'POST',body});const result=await response.json();if(response.status===401){location.href='login';return;}if(!response.ok)throw new Error(result.error);currentJob={id:result.job_id,token:result.job_token};let completed=false;
-for(let i=0;i<100;i++){await new Promise(r=>setTimeout(r,500));const poll=await fetch(`../api/jobs/${encodeURIComponent(result.job_id)}`,{headers:{'X-Job-Token':result.job_token}});if(poll.status===401){location.href='login';return;}const job=await poll.json();if(!poll.ok)throw new Error(job.error);if(job.status==='failed')throw new Error(job.result.error);if(job.result){data=job.result;selected=0;data.runs.forEach(r=>{r._matching=r.status!=='parse_failed';});render();status('done');completed=true;await Promise.all(data.runs.map(compareRun));break;}}
+try{const body=new FormData();body.append('file',file);for(const name of ['authority','operator','vehicle_body_group','wheelchair_accessible'])body.append(name,$('#form').elements[name].value);const response=await fetch('/school-nav/api/uploads',{method:'POST',body});const result=await response.json();if(response.status===401){location.href='/school-nav/login';return;}if(!response.ok)throw new Error(result.error);currentJob={id:result.job_id,token:result.job_token};let completed=false;
+for(let i=0;i<100;i++){await new Promise(r=>setTimeout(r,500));const poll=await fetch(`/school-nav/api/jobs/${encodeURIComponent(result.job_id)}`,{headers:{'X-Job-Token':result.job_token}});if(poll.status===401){location.href='/school-nav/login';return;}const job=await poll.json();if(!poll.ok)throw new Error(job.error);if(job.status==='failed')throw new Error(job.result.error);if(job.result){data=job.result;selected=0;data.runs.forEach(r=>{r._matching=r.status!=='parse_failed';});render();status('done');completed=true;await Promise.all(data.runs.map(compareRun));break;}}
 if(!completed)throw new Error('error');}catch(error){status(Object.hasOwn(words[lang],error.message)?error.message:'error',true);}finally{busy=false;$('#submit').disabled=!orgContext;}};
 
-$('#logout').onclick=async()=>{await fetch('../api/logout',{method:'POST'});location.href='login';};
+$('#logout').onclick=async()=>{await fetch('/school-nav/api/logout',{method:'POST'});location.href='/school-nav/login';};

@@ -761,7 +761,7 @@ OSM 常把转弯画成两条有名道路之间几米长的无名路段（例如�
 #### 8.4.4 Google 配置与前置资料
 
 - Google Cloud Console 创建 Web OAuth 客户端；基本范围仅 openid、email、profile。同意屏幕及发布设置按当时控制台要求配置，不索取 Drive 等与登录无关权限。
-- 固定回调为 `<PUBLIC_BASE_URL>/upload/auth/google/callback`。当前外部基址带实际端口和项目路径，示例：`https://zlm-oracle.duckdns.org:5050/school-nav/upload/auth/google/callback`；控制台与服务端完全一致，不由任意 Host 或请求参数拼接。
+- 固定回调为 `<PUBLIC_BASE_URL>/auth/google/callback`。当前外部基址带实际端口和项目路径，示例：`https://zlm-oracle.duckdns.org:5050/school-nav/auth/google/callback`；控制台与服务端完全一致，不由任意 Host 或请求参数拼接。
 - 开放注册前提供简单隐私说明页；位置库本期同运输局内共享，跨运输局复用尚未实现（2026-12-10 最新 B 方案，见 5.3.1）；地点共享不开放来源线路和学生资料。
 
 #### 8.4.5 拟议迁移与验收
