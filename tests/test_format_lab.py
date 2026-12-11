@@ -70,7 +70,8 @@ class FormatLabTest(StorageCase, unittest.TestCase):
 
     def test_overview_lists_builtins_in_effect(self):
         formats = {f['format_id']: f for f in self.client.get('/api/formats').get_json()['formats']}
-        self.assertEqual(set(formats), {'voyago-route-directions', 'busplanner-run-directions'})
+        self.assertEqual(set(formats), {'voyago-route-directions', 'voyago-route-directions-from-start',
+                                        'busplanner-run-directions'})
         self.assertTrue(all(f['in_effect'] == 'builtin' for f in formats.values()))
 
     def test_import_checks_the_config_and_keeps_a_draft(self):

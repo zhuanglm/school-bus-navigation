@@ -8,7 +8,7 @@ from datetime import datetime
 
 DIRS = {'N', 'S', 'E', 'W', 'NE', 'NW', 'SE', 'SW'}
 ACTIONS = {'Start', 'End', 'Continue', 'Left', 'Right', 'Straight', 'Slight Left', 'Slight Right',
-           'Sharp Left', 'Sharp Right', 'U-Turn'}
+           'Sharp Left', 'Sharp Right', 'U-Turn', 'Turnaround'}
 
 
 def tmin(s):
