@@ -85,7 +85,7 @@ async function reviewSave(view,ctx,stop,action){
  // Reuse the key only for a retry of the identical request.
  if(review.keys[stop.point_id]?.signature!==signature)review.keys[stop.point_id]={signature,key:crypto.randomUUID()};
  review.busy=stop.point_id;review.message=W.saving;review.messageError=null;ctx.refresh();
- try{const res=await fetch(`../api/versions/${encodeURIComponent(ctx.versionId)}/points/${encodeURIComponent(stop.point_id)}`,{method:'PATCH',headers:{'Content-Type':'application/json','If-Match':`"${view.version.draft_revision}"`,'Idempotency-Key':review.keys[stop.point_id].key},body:signature});
+ try{const res=await fetch(`/school-nav/api/versions/${encodeURIComponent(ctx.versionId)}/points/${encodeURIComponent(stop.point_id)}`,{method:'PATCH',headers:{'Content-Type':'application/json','If-Match':`"${view.version.draft_revision}"`,'Idempotency-Key':review.keys[stop.point_id].key},body:signature});
   const data=await res.json().catch(()=>({}));
   if(res.status===412){delete review.keys[stop.point_id];const keep=review.edit;await ctx.reload();review.edit=keep;review.message=W.conflict;review.messageError=true;ctx.refresh();return;}
   if(!res.ok){review.message=W.errors[data.error]||W.failed;review.messageError=true;if(res.status!==422)delete review.keys[stop.point_id];ctx.refresh();return;}
@@ -176,7 +176,7 @@ function renderReview(view,ctx){
   if(seg.bridge)checks.append(reviewNode('p',W.diag.bridge(seg.bridge),'hint'));
   for(const m of seg.dir_notes||[])checks.append(reviewNode('p',W.diag.dir_note(m,W.diag.compass(m.map_heading)),'hint'));
   if(seg.per_road?.length){const more=reviewNode('details',undefined,'review-distances');more.append(reviewNode('summary',W.distances));for(const r of seg.per_road)more.append(reviewNode('p',(r.bridged?W.diag.bridged_row:'')+W.dist(r)));checks.append(more);}}
- const recheck=reviewNode('button',W.recheck,'secondary');recheck.type='button';recheck.onclick=async()=>{const [res]=await reviewPost(ctx,view,`../api/versions/${encodeURIComponent(ctx.versionId)}/recheck`);review.message=res.ok?W.recheck_queued:W.failed;review.messageError=!res.ok;await ctx.reload();ctx.refresh();ctx.watchChecks();};checks.append(recheck);
+ const recheck=reviewNode('button',W.recheck,'secondary');recheck.type='button';recheck.onclick=async()=>{const [res]=await reviewPost(ctx,view,`/school-nav/api/versions/${encodeURIComponent(ctx.versionId)}/recheck`);review.message=res.ok?W.recheck_queued:W.failed;review.messageError=!res.ok;await ctx.reload();ctx.refresh();ctx.watchChecks();};checks.append(recheck);
  const others=view.issues.filter(i=>i.object_type!=='POINT'&&(i.state==='OPEN'||i.state==='ACCEPTED_WITH_BASIS'));
  if(others.length){checks.append(reviewNode('h3',W.issues));
   for(const i of others){const segment=view.run.map.segments.find(s=>s.id===i.object_id),row=reviewNode('div',undefined,'review-issue'),d=i.detail||{};
@@ -188,7 +188,7 @@ function renderReview(view,ctx){
    if(i.kind==='CHECK_NOT_IMPLEMENTED')row.append(reviewNode('p',`${(d.items||[]).map(k=>W.not_implemented[k]||k).join('、')} · ${W.not_implemented_note}`,'hint'));
    else if(i.state==='OPEN'&&!i.acceptable)row.append(reviewNode('p',W.must_fix,'hint'));
    if(i.state==='OPEN'&&i.acceptable){const text=reviewNode('textarea');text.rows=2;text.placeholder=W.accept_hint;text.setAttribute('aria-label',W.accept_hint);const b=reviewNode('button',W.accept_as[i.kind]||W.accept,'secondary');b.type='button';
-    b.onclick=async()=>{const [res,data]=await reviewPost(ctx,view,`../api/versions/${encodeURIComponent(ctx.versionId)}/conflicts/${encodeURIComponent(i.id)}/accept`,{basis:{text:text.value}});review.message=res.ok?W.saved_plain(data.draft_revision):(W.errors[data.error]||W.failed);review.messageError=!res.ok;if(res.status===412)review.message=W.conflict;await ctx.reload();ctx.refresh();};
+    b.onclick=async()=>{const [res,data]=await reviewPost(ctx,view,`/school-nav/api/versions/${encodeURIComponent(ctx.versionId)}/conflicts/${encodeURIComponent(i.id)}/accept`,{basis:{text:text.value}});review.message=res.ok?W.saved_plain(data.draft_revision):(W.errors[data.error]||W.failed);review.messageError=!res.ok;if(res.status===412)review.message=W.conflict;await ctx.reload();ctx.refresh();};
     const form=reviewNode('div',undefined,'review-accept');form.append(text,b);row.append(form);}
    checks.append(row);}}
  panel.append(checks);

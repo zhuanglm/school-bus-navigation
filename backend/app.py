@@ -118,23 +118,24 @@ def create_app(config=None):
     if app.config['REAL_UPLOADS'] and len(app.config['UPLOAD_PASSWORD']) < 20:
         raise RuntimeError('Real uploads require a strong access password')
 
-    def google():
+    def google(callback_path="/auth/google/callback"):
         """The Google provider when it is configured and accounts can be stored, else None."""
         c = app.config
         if not (c['GOOGLE_CLIENT_ID'] and c['GOOGLE_CLIENT_SECRET'] and c['PUBLIC_BASE_URL'] and 'db' in app.extensions):
             return None
-        if 'google' not in app.extensions:
-            app.extensions['google'] = auth.GoogleProvider(
-                c['GOOGLE_CLIENT_ID'], c['GOOGLE_CLIENT_SECRET'], c['PUBLIC_BASE_URL'] + '/upload/auth/google/callback',
+        key = 'google' if callback_path == '/auth/google/callback' else 'google_legacy_callback'
+        if key not in app.extensions:
+            app.extensions[key] = auth.GoogleProvider(
+                c['GOOGLE_CLIENT_ID'], c['GOOGLE_CLIENT_SECRET'], c['PUBLIC_BASE_URL'] + callback_path,
                 http=c['OIDC_HTTP'])
-        return app.extensions['google']
+        return app.extensions[key]
 
     def set_cookie(response, name, value, seconds):
         response.set_cookie(name, value, max_age=seconds, secure=True, httponly=True, samesite='Lax',
                             path=auth.COOKIE_PATH)
 
     OPEN_ENDPOINTS = {'login', 'login_submit', 'asset', 'google_start', 'google_callback', 'register_page',
-                      'register_submit'}
+                      'register_submit', 'legacy_page', 'home', 'legacy_library'}
 
     @app.before_request
     def protect_real_uploads():
@@ -167,7 +168,7 @@ def create_app(config=None):
             g.login = app.config['UPLOAD_USER']
             return None
         if request.endpoint in {'index', 'asset', 'library_page', 'version_page', 'formats_page'}:
-            return redirect('/school-nav/upload/login')
+            return redirect('/school-nav/login')
         return jsonify(error='authentication_required'), 401
 
     LOGIN_ERRORS = {'state_mismatch': '登录页面已过期或不是从本浏览器发起的，请重新登录。',
@@ -194,10 +195,10 @@ def create_app(config=None):
         if 'db' not in app.extensions:
             session.clear()
             session['authenticated'] = True
-            return redirect('/school-nav/upload/', code=303)
+            return redirect('/school-nav/runs', code=303)
         token, _ = auth.start_session(app.extensions['db'], login, method, app.config['SESSION_DAYS'])
         session.clear()
-        response = redirect('/school-nav/upload/', code=303)
+        response = redirect('/school-nav/runs', code=303)
         set_cookie(response, auth.SESSION_COOKIE, token, app.config['SESSION_DAYS'] * 86400)
         response.delete_cookie(auth.BROWSER_COOKIE, path=auth.COOKIE_PATH)
         return response
@@ -231,8 +232,11 @@ def create_app(config=None):
         return response
 
     @app.get('/auth/google/callback')
+    @app.get('/upload/auth/google/callback')
     def google_callback():
-        provider = google()
+        # Finish already-issued old callback codes with their original redirect_uri.
+        provider = google('/upload/auth/google/callback' if request.path.startswith('/upload/')
+                          else '/auth/google/callback')
         if provider is None:
             return login_page(LOGIN_ERRORS['google_unavailable'], 503)
         engine = app.extensions['db']
@@ -249,7 +253,7 @@ def create_app(config=None):
             return login_page(LOGIN_ERRORS.get(e.code, '登录失败，请重新登录。'), 400)
         # First sign-in: a one-time registration bound to this browser; no account exists yet.
         token, browser, _, _ = auth.start_attempt(engine, 'REGISTER', subject=sub, email=email, display_name=name)
-        response = redirect('/school-nav/upload/register?t=' + token, code=303)
+        response = redirect('/school-nav/register?t=' + token, code=303)
         set_cookie(response, auth.BROWSER_COOKIE, browser, auth.ATTEMPT_MINUTES * 60)
         return response
 
@@ -743,12 +747,38 @@ def create_app(config=None):
         engine, _ = storage()
         return jsonify(format_lab.retire(engine, format_admin(), config_id))
 
+    def page_redirect(path):
+        query = request.query_string.decode('ascii')
+        return redirect('/school-nav/' + path + ('?' + query if query else ''), code=307)
+
+    @app.get('/')
+    def home():
+        return page_redirect('runs')
+
+    @app.get('/library')
+    def legacy_library():
+        return page_redirect('runs')
+
+    @app.route('/upload/', defaults={'legacy': ''}, methods=['GET', 'POST'])
+    @app.route('/upload/<path:legacy>', methods=['GET', 'POST'])
+    def legacy_page(legacy):
+        # Fixed allowlist only; never use a client-provided external return URL.
+        pages = {'': 'upload', 'login': 'login', 'register': 'register', 'library': 'runs',
+                 'version': 'version', 'formats': 'formats', 'auth/google/start': 'auth/google/start'}
+        if legacy in pages and (request.method == 'GET' or legacy in {'login', 'register'}):
+            return page_redirect(pages[legacy])
+        assets = {'app.js', 'map.js', 'login.js', 'style.css', 'library.js', 'library.css',
+                  'version.js', 'review.js', 'formats.js', 'formats.css'}
+        if request.method == 'GET' and legacy in assets:
+            return page_redirect('assets/' + legacy)
+        return jsonify(error='not_found'), 404
+
     @app.get('/formats')
     def formats_page():
         format_admin()
         return send_file(ROOT/'backend/web/formats.html')
 
-    @app.get('/')
+    @app.get('/upload')
     def index():
         try:
             format_admin()
@@ -758,7 +788,7 @@ def create_app(config=None):
         return render_template_string((ROOT/'backend/web/index.html').read_text(),
                                       can_manage_formats=can_manage_formats)
 
-    @app.get('/library')
+    @app.get('/runs')
     def library_page():
         return send_file(ROOT/'backend/web/library.html')
 
@@ -766,6 +796,7 @@ def create_app(config=None):
     def version_page():
         return send_file(ROOT/'backend/web/version.html')
 
+    @app.get('/assets/<name>')
     @app.get('/<name>')
     def asset(name):
         if name not in {'app.js','map.js','login.js','style.css','library.js','library.css','version.js','review.js','formats.js','formats.css'}:

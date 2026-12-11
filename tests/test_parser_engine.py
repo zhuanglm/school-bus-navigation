@@ -155,18 +155,6 @@ class BusPlannerTest(unittest.TestCase):
             with Pdf(data) as path:
                 self.assertEqual(parse_preview(path, configs=cfgs)['format']['format_id'], expected)
 
-    def test_from_start_layout_is_a_narrower_voyago_variant(self):
-        cfgs = engine.builtin_configs()
-        plain = 'Route Directions\nRun: X.1\nTime Action Description (Load)(Crossing) Dir Distance'
-        wide = plain + ' From Start'
-        self.assertEqual([c['format_id'] for c in engine.detect(cfgs, plain)], ['voyago-route-directions'])
-        self.assertEqual([c['format_id'] for c in engine.detect(cfgs, wide)], ['voyago-route-directions-from-start'])
-        wide_cfg = next(c for c in cfgs if c['format_id'] == 'voyago-route-directions-from-start')
-        self.assertIn('Turnaround', wide_cfg['page']['split_glued']['prefixes'])
-        # Without refines, a narrower detection is still a conflict, never a silent pick.
-        loose = dict(wide_cfg, format_id='other-format', detect=dict(page1_contains=['Route Directions', 'Run:', 'From Start']))
-        self.assertEqual(len(engine.detect([c for c in cfgs if c is not wide_cfg] + [loose], wide)), 2)
-
     def test_trace_masks_student_lines(self):
         cfg = engine.load_config_text(BUSPLANNER)
         trace = []
@@ -210,8 +198,7 @@ class ConfigCheckTest(unittest.TestCase):
 
     def test_builtin_loads_with_hash(self):
         cfgs = engine.builtin_configs()
-        self.assertEqual([c['format_id'] for c in cfgs], ['busplanner-run-directions', 'voyago-route-directions-from-start',
-                                                          'voyago-route-directions'])
+        self.assertEqual([c['format_id'] for c in cfgs], ['busplanner-run-directions', 'voyago-route-directions'])
         self.assertTrue(all(len(c['_sha256']) == 64 for c in cfgs))
 
     def test_patterns_run_under_re2(self):
@@ -262,7 +249,7 @@ class EnabledConfigTest(StorageCase, unittest.TestCase):
         self.add(2, VOYAGO.replace('title: Voyago Route Directions', 'title: Voyago v2'))
         self.assertEqual((voyago()['_source'], voyago()['_version'], voyago()['title']), ('table', 2, 'Voyago v2'))
         self.add(1, 'not: [valid', format_id='broken-format')
-        self.assertEqual(len(engine.enabled_configs(self.url)), 3)
+        self.assertEqual(len(engine.enabled_configs(self.url)), 2)
 
     def test_one_enabled_version_per_format(self):
         self.add(1, VOYAGO)
