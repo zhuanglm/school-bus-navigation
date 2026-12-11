@@ -10,7 +10,13 @@ import xml.etree.ElementTree as ET
 from prototype.road_geometry import meters, ordered_path, walk_distance
 from .location_quality import classify_distance
 
-ALIASES={'ST':'STREET','RD':'ROAD','DR':'DRIVE','AVE':'AVENUE','CRES':'CRESCENT','CIR':'CIRCLE','CRT':'COURT','CT':'COURT','BLVD':'BOULEVARD','LN':'LANE','PKWY':'PARKWAY','PKY':'PARKWAY','PL':'PLACE','TER':'TERRACE','TERR':'TERRACE','HWY':'HIGHWAY'}
+ALIASES={'ST':'STREET','RD':'ROAD','DR':'DRIVE','AVE':'AVENUE','CRES':'CRESCENT','CIR':'CIRCLE','CRT':'COURT','CT':'COURT','BLVD':'BOULEVARD','LN':'LANE','PKWY':'PARKWAY','PKY':'PARKWAY','PL':'PLACE','TER':'TERRACE','TERR':'TERRACE','HWY':'HIGHWAY',
+         'GDNS':'GARDENS','HTS':'HEIGHTS','SQ':'SQUARE','PVT':'PRIVATE','PROM':'PROMENADE'}
+# Street types a route book may leave off a stop name ("HANSEN AT BURGER" for Burger Gate). Canada Post
+# street types seen in Ottawa; a short name still has to match exactly one map road.
+STREET_TYPES=set(ALIASES.values())|{'WAY','WALK','TRAIL','PRIVATE','LINE','GATE','RIDGE','GROVE','HEIGHTS','PATH','ROW',
+             'MEWS','SQUARE','LANDING','GARDENS','POINT','GREEN','CROSSING','CLOSE','CIRCUIT','HOLLOW','GLEN','RISE',
+             'LINK','LOOP','HEATH','PROMENADE','ESPLANADE','CHASE','COMMON','QUAY','RUN','VALE','SIDEROAD'}
 
 def norm(value):
     # A possessive apostrophe joins the word (SHIRLEY'S = SHIRLEYS: route books print both); other marks split.
@@ -121,8 +127,7 @@ class RoadMap:
         if key in self.roads:
             self.road_cache[key]=key;return key
         # Route books omit suffixes. Accept only a unique exact base-name match.
-        suffixes=set(ALIASES.values())|{'WAY','WALK','TRAIL','PRIVATE','LINE'}
-        found=[road for road in self.roads if road.split()[-1] in suffixes and ' '.join(road.split()[:-1])==key]
+        found=[road for road in self.roads if road.split()[-1] in STREET_TYPES and ' '.join(road.split()[:-1])==key]
         result=found[0] if len(found)==1 else None
         self.road_cache[key]=result
         return result
@@ -211,7 +216,13 @@ class RoadMap:
         label=stop['name'];clean=re.sub(r'\s+EFF:\s*\S+.*$','',re.sub(r'\([^)]*\)','',label),flags=re.I).strip()  # "347 BAYVIEW (2) Eff: 6/24/2024"
         parts=re.split(r'\s+(?:@|AT|AND|&)\s+|\s*/\s*',clean,flags=re.I)
         if len(parts)==2:
-            a,b=map(self.road,parts)
+            def part_road(part):
+                # The route book names the full road in the step before or after the stop ("HANSEN AT BURGER",
+                # then "Right BURGER GATE"): a short name that starts exactly one of those roads is that road.
+                key=norm(part)
+                near={road for road in approach_roads if road==key or road.startswith(key+' ')}
+                return near.pop() if len(near)==1 else self.road(part)
+            a,b=map(part_road,parts)
             if not a or not b:return dict(status='unresolved',reason='road_not_in_local_map',roads=[p.strip() for p,r in zip(parts,(a,b)) if not r])
             points=sorted(self.roads[a]&self.roads[b]);clusters=[]
             for node in points:
@@ -519,7 +530,10 @@ class RoadMap:
         for move in moves:
             if not entry or key(move)!=key(entry[-1]):entry.append(move)
             stage.append(len(entry)-1)
-        if len(entry)!=len(allowed) or any(m.get('dist_m') is None for m in moves):return None
+        if len(entry)!=len(allowed):return None
+        # A step without a route-book distance does not stop the bridge: only the distance comparison is
+        # skipped. Its roads and turns are kept as they are, and the leg stays for review (never passes).
+        incomplete=any(m.get('dist_m') is None for m in moves)
         label=lambda i:entry[i].get('road')
         def junctions(i):return sorted(self.roads.get(allowed[i],set())&self.roads.get(allowed[i+1],set()))
         prefixes=[]  # (last stage kept, end node, edges)
@@ -535,7 +549,10 @@ class RoadMap:
         for i,x,head in prefixes:
             for j in range(i+2,len(allowed)+1):
                 skipped=[m for m,k in zip(moves,stage) if i<k<j]
-                expected=sum(m['dist_m'] for m in skipped)
+                expected=sum(m['dist_m'] for m in skipped if m.get('dist_m') is not None)
+                unmeasured=any(m.get('dist_m') is None for m in skipped)
+                # With no route-book distance at all there is nothing to hold a bridge to: not bridged.
+                if all(m.get('dist_m') is None for m in skipped):continue
                 if j==len(allowed):ends=[(end,[])]
                 else:
                     ends=[]
@@ -549,8 +566,8 @@ class RoadMap:
                     try:middle=self.free_route(x,y)
                     except ValueError:continue
                     length=sum(e[2] for e in middle)
-                    if length>min(self.BRIDGE_MAX_M,expected*1.5+200):continue
-                    found.append((abs(length-expected),i,j,head,middle,tail,expected,length))
+                    if length>(self.BRIDGE_MAX_M if unmeasured else min(self.BRIDGE_MAX_M,expected*1.5+200)):continue
+                    found.append((length if unmeasured else abs(length-expected),i,j,head,middle,tail,expected,length))
                 if found:break
             if found:break
         if not found:return None
@@ -570,7 +587,7 @@ class RoadMap:
             if not groups:return []
             rows,_=self.per_road_distances(groups,self.fold_links(edges))
             return rows
-        head_rows=evidence(head,0,i+1);tail_rows=evidence(tail,j,len(allowed))
+        head_rows=evidence(head,0,i+1) if not incomplete else None;tail_rows=evidence(tail,j,len(allowed)) if not incomplete else None
         if head_rows is None or tail_rows is None:per_road=None
         else:
             per_road=head_rows+[dict(road=' / '.join(dict.fromkeys(m.get('road') for m in skipped)),bridged=True,
@@ -581,7 +598,8 @@ class RoadMap:
                     bridge=dict(after=label(i) if i>=0 else None,resume=label(j) if j<len(allowed) else None,
                                 skipped=list(dict.fromkeys(m.get('road') for m in skipped)),
                                 step_seqs=[m.get('step_seq') for m in skipped],expected_m=round(expected,1),
-                                bridged_m=round(length,1),deviation_m=round(length-expected,1),
+                                bridged_m=round(length,1),deviation_m=None if incomplete else round(length-expected,1),
+                                distance_incomplete=incomplete,
                                 roads=list(dict.fromkeys(e[3] for e in middle if not e[3].startswith('__'))),
                                 coordinates=bridge_line,
                                 basis='Navigation route on the map between the last and next points the route book can be followed; vehicle restrictions not verified'))

@@ -47,6 +47,22 @@ class CheckTests(unittest.TestCase):
         self.assertTrue(result['within_rounding_tolerance'])
         self.assertNotIn('SYNTHETIC_PRIVATE_NOTE', json.dumps(result))
 
+    def test_header_times_may_differ_from_the_rows_by_up_to_5_minutes(self):
+        doc = document()
+        doc['runs'][0]['h_end'] = '7:06 AM'                # 5 minutes after the last row
+        self.assertTrue(check(doc)[0]['ok'])
+        doc['runs'][0]['h_end'] = '7:07 AM'                # 6 minutes
+        self.assertEqual(check(doc)[0]['issues'], ['last time != header end'])
+
+    def test_roundabout_actions_are_known(self):
+        doc = document()
+        steps = doc['runs'][0]['steps']
+        steps[2:3] = [dict(steps[2], action='Enter Roundabout', dist='40 m', dist_m=40),
+                      dict(steps[2], action='Second Exit', dist='60 m', dist_m=60)]
+        self.assertEqual(check(doc)[0]['issues'], [])
+        steps[3]['action'] = 'Second ExitKANATA'
+        self.assertEqual(check(doc)[0]['issues'], ['step 4: unknown action'])
+
     def run_synthetic_report(self, doc):
         # Exercise the real CLI aggregation and real validator; substitute only
         # PDF extraction and the private report fixtures, not pass/fail logic.

@@ -14,17 +14,22 @@ DIRS = {'N','S','E','W','NE','NW','SE','SW'}
 MED_KW = re.compile(r'ASTHMA|INHALER|EPI ?PEN|ALLERG|ANAPHYL|SEIZURE|EPILEP|DIABET|INSULIN|MEDICAL|MEDICATION|HEART', re.I)
 DATE_KW = re.compile(r'EFFECTIVE|\bTILL\b|\bUNTIL\b|\bSTARTING\b|\bAS OF\b|\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\b|\b\d{1,2}(ST|ND|RD|TH)\b', re.I)
 
+GLUED = ('Start', 'Continue', 'Left', 'Right', 'Straight', 'Slight', 'Sharp', 'U-Turn', 'End', 'Exit')
+
 def lines_of(page):
     words = []
     for w in page.extract_words(extra_attrs=['fontname']):
         b = COL['action'][1]
         if (w['x0'] < b < w['x1'] and
-                w['text'].startswith(('Start', 'Continue', 'Left', 'Right', 'Straight',
-                                       'Slight', 'Sharp', 'U-Turn', 'End'))):
+                w['text'].startswith(GLUED)):
             # Only split action-like words, not header times crossing this x.
-            ch = [c for c in page.chars if abs(c['top']-w['top'])<2 and w['x0']-0.5 <= c['x0'] < w['x1']]
+            ch = [c for c in page.chars if abs(c['top']-w['top'])<2 and w['x0']-0.5 <= c['x0'] < w['x1'] and c['text'].strip()]
             ch.sort(key=lambda c:c['x0'])
             left = [c for c in ch if c['x0'] < b]; right = [c for c in ch if c['x0'] >= b]
+            # Split after the action word when an upper-case road name follows ("ExitKANATA" -> Exit | KANATA).
+            prefix = max((p for p in GLUED if w['text'].startswith(p)), key=len)
+            if ''.join(c['text'] for c in ch) == w['text'] and w['text'][len(prefix):len(prefix)+1].isupper():
+                left, right = ch[:len(prefix)], ch[len(prefix):]
             if left and right:
                 for part in (left, right):
                     words.append(dict(w, text=''.join(c['text'] for c in part), x0=part[0]['x0'], x1=part[-1]['x1'], split_boundary=True))
@@ -96,8 +101,8 @@ def parse(path):
                     st = dict(school=school, grade=grade, name=name, flags=flags, notes=[], page=pn)
                     if not run['stops']: run['issues'].append(f'p{pn} student before any stop'); continue
                     run['stops'][-1]['students'].append(st); last_student = st; last_row='student'; continue
-                # note line: regular font, starts at desc column ~146, nothing in other cols
-                if not ln['bold'] and 142 <= ws[0]['x0'] < 160 and not c['time'] and not c['action']:
+                # note line: regular font, starts at desc column ~146 (a wider note from ~134), no time
+                if not ln['bold'] and 130 <= ws[0]['x0'] < 160 and not c['time']:
                     if last_student is None or last_row not in ('student','note'):
                         run['issues'].append(f'p{pn} orphan note: {t[:50]}'); continue
                     last_student['notes'].append(t); last_row='note'; continue
@@ -129,7 +134,7 @@ def parse(path):
     for r in doc['runs']:
         for s in r['stops']:
             raw = s['raw']; crossing = False; load=None
-            m = re.search(r'\s*\((\d+)\)\s*(\(C\))?\s*$', raw)
+            m = re.search(r'\s*\((\d+)\)\s*(\(C\))?\s*(?:Eff:.*)?$', raw)
             if m:
                 load = int(m.group(1)); crossing = bool(m.group(2)); name = raw[:m.start()].strip()
             else:

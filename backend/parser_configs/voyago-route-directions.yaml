@@ -19,7 +19,7 @@ page:
     dist:   [470, 600]
   split_glued:                     # text overflowing into the next column ("LeftCARP")
     boundary: action
-    prefixes: [Start, Continue, Left, Right, Straight, Slight, Sharp, U-Turn, End]
+    prefixes: [Start, Continue, Left, Right, Straight, Slight, Sharp, U-Turn, End, Exit]   # "Second ExitKANATA"
 
 lines:                             # whole-line rules, first match wins
   - {startswith: "Route Directions", do: skip}
@@ -50,7 +50,10 @@ rows:                              # column rules inside a Run, first match wins
     name_from_word: 2
     trailing_flags: {"*": met_at_bus, "^": bus_patroller}
   - kind: note                     # regular font in the description column, under a student
-    when: {bold: false, first_x0_in: [142, 160], empty: [time, action], after: [student, note]}
+    # Starts from x 130: a wider note (e.g. under a stop with "Eff: date") can begin a few points left of the
+    # description column, its first word landing in the action column ("REMOVE FROM V50 ..."). Real moves
+    # start their action at x ~83, so they never match.
+    when: {bold: false, first_x0_in: [130, 160], empty: [time], after: [student, note]}
     orphan_issue: true
   - kind: continue_action          # "Sharp" / "Right" wrapped onto two lines
     when: {filled: [action], empty: [time, desc, dir, dist], after: [move]}
@@ -66,7 +69,7 @@ rows:                              # column rules inside a Run, first match wins
     when: {any_filled: [time, action]}
 
 stop_name:
-  load_regex: '\s*\((?P<load>\d+)\)\s*(?P<crossing>\(C\))?\s*$'
+  load_regex: '\s*\((?P<load>\d+)\)\s*(?P<crossing>\(C\))?\s*(?:Eff:.*)?$'   # "347 BAYVIEW (2) Eff: 6/24/2024"
   qualifier_regex: '\((NW|NE|SW|SE|N|S|E|W)\)'
 
 distance:

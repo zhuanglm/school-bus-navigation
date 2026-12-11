@@ -282,10 +282,15 @@ def lines_of(page, cfg, dropped=None):
             b = pg['columns'][glued['boundary']][1]
             if w['x0'] < b < w['x1'] and w['text'].startswith(tuple(glued['prefixes'])):
                 # Only split action-like words, not header text crossing this x.
-                ch = [c for c in page.chars if abs(c['top'] - w['top']) < 2 and w['x0'] - 0.5 <= c['x0'] < w['x1']]
+                ch = [c for c in page.chars if abs(c['top'] - w['top']) < 2 and w['x0'] - 0.5 <= c['x0'] < w['x1'] and c['text'].strip()]
                 ch.sort(key=lambda c: c['x0'])
                 left = [c for c in ch if c['x0'] < b]
                 right = [c for c in ch if c['x0'] >= b]
+                # Split after the action word itself when an upper-case road name follows it
+                # ("ExitKANATA" -> Exit | KANATA), wherever the column line falls inside the word.
+                prefix = max((p for p in glued['prefixes'] if w['text'].startswith(p)), key=len)
+                if ''.join(c['text'] for c in ch) == w['text'] and w['text'][len(prefix):len(prefix) + 1].isupper():
+                    left, right = ch[:len(prefix)], ch[len(prefix):]
                 if left and right:
                     for part in (left, right):
                         words.append(dict(w, text=''.join(c['text'] for c in part), x0=part[0]['x0'],
