@@ -65,7 +65,7 @@ window.routeMap=function(run,lang){
      if(comparison.state==='route_book_ambiguous'){box.append(node('p',comparisonLabels.ambiguous));for(const [index,point] of comparison.route_book_candidates.entries())box.append(node('p',`${comparisonLabels.plan} ${index+1}: ${coordinate(point)}`));}
      box.append(node('p',comparisonLabels.policy));popup.append(box);
    }
-   if(stop.review)popup.append(node('p',({CONFIRMED:{zh:'人工已确认',en:'Confirmed by a person',fr:'Confirmé par une personne'},AUTO_NORMAL:{zh:'自动核对正常，无需确认',en:'Automatically normal; no confirmation needed',fr:'Normal automatiquement ; aucune confirmation requise'},NEEDS_REVIEW:{zh:'需要处理',en:'Needs handling',fr:'À traiter'},NOT_CHECKED:{zh:'等待自动核对',en:'Waiting for the automatic check',fr:'Vérification automatique en attente'}}[stop.review.state]||{})[lang]||'','inference-note'));
+   if(stop.review)popup.append(node('p',({CONFIRMED:{zh:'人工已确认',en:'Confirmed by a person',fr:'Confirmé par une personne'},AUTO_NORMAL:{zh:'自动核对正常，无需确认',en:'Automatically normal; no confirmation needed',fr:'Normal automatiquement ; aucune confirmation requise'},NEEDS_REVIEW:{zh:'需要处理',en:'Needs handling',fr:'À traiter'},NOT_CHECKED:{zh:'还没有自动核对结果',en:'No automatic check result yet',fr:'Pas encore de résultat automatique'}}[stop.review.state]||{})[lang]||'','inference-note'));
    if(stop.map?.status==='distance_inferred_candidate'){
      if(!stop.review)popup.append(node('p',stop.location_state==='CONFIRMED'?({zh:'此站点位置已确认',en:'This stop position is confirmed',fr:'Position de cet arrêt confirmée'})[lang]:inferenceLabel,'inference-note'));
      const proof=stop.map.inference;
