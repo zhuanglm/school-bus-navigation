@@ -335,6 +335,19 @@ class SignInTest(StorageCase, unittest.TestCase):
 
     # --- the temporary admin account ---
 
+    def test_format_navigation_is_hidden_for_google_user_and_unique_for_admin(self):
+        self.register()
+        self.assertNotIn(b'id="formats-link"', self.get('/').data)
+        self.assertEqual(self.get('/formats').status_code, 403)
+        self.assertEqual(self.get('/api/formats').status_code, 403)
+        admin = self.app.test_client()
+        page = self.get('/login', admin)
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
+        self.assertEqual(self.post('/login', admin, data={'csrf': csrf, 'username': 'raymond',
+                                                       'password': PASSWORD}).status_code, 303)
+        self.assertEqual(self.get('/', admin).data.count(b'id="formats-link"'), 1)
+        self.assertEqual(self.get('/formats', admin).status_code, 200)
+
     def test_admin_password_login_still_works(self):
         page = self.get('/login')
         self.assertIn(b'google-login', page.data)
