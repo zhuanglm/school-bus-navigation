@@ -13,11 +13,14 @@ from test_point_review import ReviewFixture, along
 
 class ApprovalTest(ReviewFixture, unittest.TestCase):
     def ready(self):
-        """Confirm both points on the road, run the checks and accept the explicit 'not verified' item."""
+        """Confirm both points on the road and run the checks; 'not verified yet' is listed, not accepted."""
         self.place(self.points[0], 0, 'a')
         self.place(self.points[1], 100, 'b')
         self.drain()
         for c in self.open_conflicts():
+            if not c.blocking:
+                assert c.kind == 'CHECK_NOT_IMPLEMENTED', c.kind
+                continue
             assert c.kind in ('CHECK_NOT_IMPLEMENTED', 'SOURCE_MISMATCH'), c.kind
             ok = self.client.post(f'/api/versions/{self.version}/conflicts/{c.id}/accept',
                                   json=dict(basis=dict(text='Reviewed: turn restrictions checked on site')),
@@ -39,15 +42,17 @@ class ApprovalTest(ReviewFixture, unittest.TestCase):
         response = self.approve()
         self.assertEqual(response.status_code, 409)
         items = {i['code']: i for i in response.get_json()['items']}
-        self.assertFalse(items['points_confirmed']['ok'])
+        self.assertFalse(items['points_resolved']['ok'])
         self.assertFalse(items['segments_checked']['ok'])
         self.place(self.points[0], 0, 'a')
         self.place(self.points[1], 100, 'b')
         self.assertEqual(self.approve(key='k2').status_code, 409)  # checks still queued
         self.drain()
-        blocked = {i['code']: i for i in self.approve(key='k3').get_json()['items']}
-        self.assertEqual((blocked['points_confirmed']['ok'], blocked['segments_checked']['ok']), (True, True))
-        self.assertIn('CHECK_NOT_IMPLEMENTED', blocked['no_blocking_issues']['kinds'])
+        blocked = {i['code']: i for i in self.client.get(f'/api/versions/{self.version}/approval').get_json()['items']}
+        self.assertEqual((blocked['points_resolved']['ok'], blocked['segments_checked']['ok']), (True, True))
+        # Checks the system does not do yet are listed, not turned into text the user must write.
+        self.assertNotIn('CHECK_NOT_IMPLEMENTED', blocked['no_blocking_issues']['kinds'])
+        self.assertEqual(blocked['not_yet_verified']['checks'], ['turn_restriction_relations', 'vehicle_dimensions'])
         self.assertEqual(self.state().content_state, 'DRAFT')  # a refused approval leaves the draft intact
 
     def test_approval_freezes_compiles_and_retry_is_idempotent(self):
@@ -98,7 +103,9 @@ class ApprovalTest(ReviewFixture, unittest.TestCase):
 
     def test_pending_version_activates_only_explicitly_on_or_after_its_date(self):
         self.ready()
-        today = datetime.now(timezone.utc).date().isoformat()
+        from backend.approval import authority_today
+        with self.engine.connect() as conn:  # the authority's own date, not the UTC date
+            today = authority_today(conn, self.state().trip_id)[0].isoformat()
         yesterday = datetime.now(timezone.utc) - timedelta(days=2)
         receipt = approve(self.engine, 'tester', self.version, self.revision(), 'ap',
                           dict(effective_from=today), now=yesterday)
@@ -122,8 +129,9 @@ class ApprovalTest(ReviewFixture, unittest.TestCase):
         self.assertTrue(all(s['location_state'] == 'HAS_CANDIDATES' for s in stops))  # never copied as confirmed
         self.assertTrue(any(c['source_type'] == 'INHERITED' for c in stops[0]['candidates']))
         # Students were re-encrypted for the new version and still decrypt there.
-        students = self.client.get(f"/api/versions/{draft['version_id']}/stops/{stops[0]['stop_id']}/students")
-        self.assertEqual(students.get_json()['students'][0]['name'], 'Example, Fictional')
+        from backend.store import stop_students  # server side only: names never reach the browser (PRD 11)
+        students = stop_students(self.engine, self.app.config['FIELD_CIPHER'], 'tester', draft['version_id'], stops[0]['stop_id'])
+        self.assertEqual(students[0]['name'], 'Example, Fictional')
         with self.engine.connect() as conn:
             blobs = conn.execute(select(version_students.c.enc_payload, version_students.c.version_id)).all()
         self.assertEqual(len({b.enc_payload for b in blobs}), len(blobs))

@@ -23,7 +23,7 @@ function harness(fetcher){
  elements.form.elements={authority:elements.authority,operator:elements.operator,vehicle_body_group:elements['vehicle-body'],wheelchair_accessible:elements.wheelchair};
  elements.file.files=[{name:'synthetic.pdf',size:100}];elements['vehicle-body'].value='BIG_YELLOW';elements.wheelchair.value='false';
  class Form{constructor(){this.fields=new Map();}append(k,v){this.fields.set(k,v);}get(k){return this.fields.get(k);}}
- const sandbox={console,document:{createElement:tag=>new Element(tag),querySelector:s=>elements[s.slice(1)],querySelectorAll:()=>[],documentElement:{}},window:{routeMap:()=>new Element('map'),routeStudentCard:()=>new Element('student')},location:{href:''},fetch:fetcher,FormData:Form,setTimeout:fn=>queueMicrotask(fn)};
+ const sandbox={console,crypto:require("node:crypto").webcrypto,document:{createElement:tag=>new Element(tag),querySelector:s=>elements[s.slice(1)],querySelectorAll:()=>[],documentElement:{}},window:{routeMap:()=>new Element('map'),routeStudentSummary:()=>new Element('student')},location:{href:''},fetch:fetcher,FormData:Form,setTimeout:fn=>queueMicrotask(fn)};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../backend/web/app.js'),'utf8'),sandbox);
  return {elements,sandbox};
 }
@@ -31,8 +31,9 @@ function harness(fetcher){
  let fail=true,submitted;
  const parsed={header:{route:'TEST',operator:'Voyago'},upload_context:{authority:contextData.authorities[0],operator:contextData.operators[0],operator_check:'match'},runs:[{run:'TEST.001',stops:[],steps:[],checks:{ok:true,issues:[],warnings:[]},vehicle:{body_group:'BIG_YELLOW',wheelchair_accessible:false,source:'upload_default'}}]};
  const h=harness(async(url,options)=>{
-  if(url==='../api/context')return response(fail?503:200,contextData);
-  if(url==='../api/uploads'){submitted=options.body;return response(202,{job_id:'test-job',job_token:'test-token'});}
+  if(url==='/school-nav/api/context')return response(fail?503:200,contextData);
+  if(url==='/school-nav/api/uploads'){submitted=options.body;return response(202,{job_id:'test-job',job_token:'test-token'});}
+  if(url.endsWith('/compare'))return response(200,{outcome:'NEW'});
   return response(200,{status:'needs_review',result:parsed});
  });
  await settled();assert(h.elements.submit.disabled);assert(!h.elements['org-retry'].hidden);assert(h.elements.status.textContent.includes('重试'));
@@ -45,8 +46,25 @@ function harness(fetcher){
  const selectors=runRow.children.filter(e=>e.tag==='select');selectors[0].value='MINIBUS';selectors[0].onchange();
  assert.equal(parsed.runs[0].vehicle.body_group,'MINIBUS');assert.equal(parsed.runs[0].vehicle.source,'run_override');assert(all(runRow).some(e=>String(e.textContent).includes('尚未保存')));
  console.log('PASS: organization load failure is visible and retry recovers; upload carries vehicle/org choices; run override stays explicitly unsaved');
- const expiredContext=harness(async()=>response(401,{error:'authentication_required'}));await settled();assert.equal(expiredContext.sandbox.location.href,'login');
- const expiredPoll=harness(async url=>url==='../api/context'?response(200,contextData):url==='../api/uploads'?response(202,{job_id:'test-job',job_token:'test-token'}):response(401,{error:'authentication_required'}));
- await settled();await expiredPoll.elements.form.onsubmit({preventDefault(){}});assert.equal(expiredPoll.sandbox.location.href,'login');
+ const uploadRuns=JSON.parse(JSON.stringify(parsed));uploadRuns.runs=[0,1,2].map(i=>({...JSON.parse(JSON.stringify(parsed.runs[0])),run:'TEST.00'+i}));
+ const calls=[];
+ const auto=harness(async(url,options)=>{
+  calls.push(url);
+  if(url==='/school-nav/api/context')return response(200,contextData);
+  if(url==='/school-nav/api/uploads')return response(202,{job_id:'auto-job',job_token:'auto-token'});
+  if(url.endsWith('/runs/0/compare'))return response(200,{outcome:'NEW'});
+  if(url.endsWith('/runs/1/compare'))return response(200,{outcome:'RESTORED',version_id:'existing',content_state:'DRAFT'});
+  if(url.endsWith('/runs/2/compare'))return response(200,{outcome:'NEEDS_DECISION',differences:{active_version_no:1,baseline:'ACTIVE',baseline_version_id:'v1',header:[],stops:[],counts:{same:0,changed:1,added:0,removed:0}}});
+  return response(200,{status:'needs_review',result:uploadRuns});
+ });
+ await settled();await auto.elements.form.onsubmit({preventDefault(){}});
+ assert.equal(calls.filter(u=>u.endsWith('/compare')).length,3);
+ assert.equal(calls.filter(u=>u.endsWith('/save')).length,0);
+ assert.equal(uploadRuns.runs[0]._match,'NEW');assert.equal(uploadRuns.runs[1]._saved,'existing');assert.equal(uploadRuns.runs[2]._match,'changed');
+ auto.elements.runs.children[2].onclick();assert(all(auto.elements.details).some(e=>e.className==='run-diff'));
+ console.log('PASS: parsing automatically compares every Run and shows changes without a save click or a draft write');
+ const expiredContext=harness(async()=>response(401,{error:'authentication_required'}));await settled();assert.equal(expiredContext.sandbox.location.href,'/school-nav/login');
+ const expiredPoll=harness(async url=>url==='/school-nav/api/context'?response(200,contextData):url==='/school-nav/api/uploads'?response(202,{job_id:'test-job',job_token:'test-token'}):response(401,{error:'authentication_required'}));
+ await settled();await expiredPoll.elements.form.onsubmit({preventDefault(){}});assert.equal(expiredPoll.sandbox.location.href,'/school-nav/login');
  console.log('PASS: expired sessions redirect at both context loading and job polling');
 })().catch(error=>{console.error(error);process.exitCode=1;});

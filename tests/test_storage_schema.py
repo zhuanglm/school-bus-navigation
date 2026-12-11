@@ -31,15 +31,33 @@ class SchemaTest(StorageCase, unittest.TestCase):
         with write_tx(self.engine) as conn:
             return conn.execute(stmt)
 
-    def test_migration_builds_32_tables_and_round_trips(self):
+    def test_migration_builds_38_tables_and_round_trips(self):
         with self.engine.connect() as conn:
             names = {r[0] for r in conn.exec_driver_sql("select name from sqlite_master where type='table'")}
         self.assertEqual(names - {'alembic_version'}, set(metadata.tables))
-        self.assertEqual(len(metadata.tables), 32)
+        self.assertEqual(len(metadata.tables), 38)
         self.assertTrue(schema_state(self.engine, self.url)['at_head'])
         command.downgrade(alembic_config(self.url), 'base')
         command.upgrade(alembic_config(self.url), 'head')
         self.assertTrue(schema_state(self.engine, self.url)['at_head'])
+
+    def columns(self, table):
+        with self.engine.connect() as conn:
+            return {r[1] for r in conn.exec_driver_sql(f'pragma table_info({table})')}
+
+    def test_0005_adds_archive_columns_to_a_deployed_0004(self):
+        # Production is on 0004 as deployed: 0004 itself must not add the archive columns.
+        command.downgrade(alembic_config(self.url), '0004')
+        self.assertNotIn('archived_at', self.columns('trip_versions'))
+        command.upgrade(alembic_config(self.url), 'head')
+        self.assertTrue({'archived_at', 'replaced_by_version_id'} <= self.columns('trip_versions'))
+
+    def test_0005_creates_run_notes_when_an_earlier_0004_lacked_them(self):
+        command.downgrade(alembic_config(self.url), '0004')
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql('drop table version_run_notes')
+        command.upgrade(alembic_config(self.url), 'head')
+        self.assertEqual(self.columns('version_run_notes'), {'id', 'version_id', 'enc_note', 'key_version'})
 
     def test_runtime_is_rollback_journal_with_foreign_keys(self):
         report = dbmod.check_runtime(self.engine)

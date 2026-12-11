@@ -138,8 +138,6 @@ class PointReviewTest(ReviewFixture, unittest.TestCase):
         point = self.points[0]
         cases = [dict(action='CONFIRM'),  # no position
                  dict(action='CONFIRM', manual_position=dict(longitude=200, latitude=1), basis=dict(text='x')),
-                 dict(action='CONFIRM', manual_position=dict(longitude=1, latitude=1)),  # manual needs a reason
-                 dict(action='REOPEN'),  # reopen needs a reason
                  dict(action='CONFIRM', manual_position=dict(longitude=1, latitude=1), basis=dict(text='x'),
                       role='PARKING_LOT')]
         for i, body in enumerate(cases):
@@ -175,17 +173,15 @@ class PointReviewTest(ReviewFixture, unittest.TestCase):
         checks = self.client.get(f'/api/versions/{self.version}/checks').get_json()
         self.assertEqual([s['current'] for s in checks['segments']], [True])
 
-    def test_distance_difference_is_reported_and_only_accepted_with_basis(self):
+    def test_distance_difference_is_reported_and_confirmed_in_one_click(self):
         self.place(self.points[0], 0, 'a')
-        self.place(self.points[1], 300, 'b')
+        self.place(self.points[1], 300, 'b', action='SAVE_SELECTION')  # chosen but not confirmed
         self.drain()
         self.assertEqual(self.segment().check_state, 'CONFLICT')
         [mismatch] = self.open_conflicts('DISTANCE_MISMATCH')
         url = f'/api/versions/{self.version}/conflicts/{mismatch.id}/accept'
         headers = lambda key: {'If-Match': f'"{self.revision()}"', 'Idempotency-Key': key}
-        self.assertEqual(self.client.post(url, json={}, headers=headers('n')).status_code, 422)
-        ok = self.client.post(url, json=dict(basis=dict(text='PDF rounds to 0.1 km; verified on site plan')),
-                              headers=headers('y'))
+        ok = self.client.post(url, json={}, headers=headers('y'))  # confirming a length needs no note
         self.assertEqual(ok.status_code, 200, ok.get_json())
         self.assertEqual(self.open_conflicts('DISTANCE_MISMATCH'), [])
         # Re-confirming a point does not close or reopen the accepted difference by itself.
@@ -194,7 +190,9 @@ class PointReviewTest(ReviewFixture, unittest.TestCase):
 
     def test_road_gaps_cannot_be_accepted(self):
         self.place(self.points[0], 0, 'a')  # second point still unlocated
-        self.drain()
+        # One check only: it reports the gap, and offers the second point a route-book candidate that the
+        # following check would route through.
+        run_once(self.engine, self.roads)
         [gap] = self.open_conflicts('UNLOCATED') and [c for c in self.open_conflicts('UNLOCATED')
                                                        if c.object_type == 'SEGMENT']
         response = self.client.post(f'/api/versions/{self.version}/conflicts/{gap.id}/accept',
@@ -232,6 +230,21 @@ class PointReviewTest(ReviewFixture, unittest.TestCase):
         self.assertEqual(self.segment().input_revision, self.revision())
         self.assertEqual(self.segment().check_state, 'CONFLICT')  # 300 m against a 100 m route-book step
 
+    def test_checks_report_the_queue_position_for_a_progress_bar(self):
+        from backend.db import new_id, utcnow
+        from backend.db.schema import processing_jobs
+        with write_tx(self.engine) as conn:   # an earlier check the worker is busy with
+            conn.execute(processing_jobs.insert().values(
+                id=new_id(), kind='ROUTE_RECHECK', state='RUNNING', owner_id=conn.execute(
+                    select(processing_jobs.c.owner_id)).scalar(), version_id=self.version, input_revision=0,
+                created_at='2000-01-01T00:00:00+00:00', started_at=utcnow()))
+        self.place(self.points[0], 0, 'a')
+        checks = self.client.get(f'/api/versions/{self.version}/checks').get_json()
+        [queued] = [j for j in checks['jobs'] if j['state'] == 'QUEUED']
+        self.assertEqual(queued['queue_ahead'], 1)
+        running = [j for j in checks['jobs'] if j['state'] == 'RUNNING']
+        self.assertTrue(running[0]['started_at'])
+
     def test_missing_map_fails_visibly(self):
         self.place(self.points[0], 0, 'a')
         self.place(self.points[1], 100, 'b')
@@ -266,13 +279,11 @@ class PointReviewTest(ReviewFixture, unittest.TestCase):
                              ['CONFIRM', 'REOPEN'])
         self.assertEqual(self.view()['run']['stops'][0]['map']['coordinates'], along(0))
 
-    def test_role_is_recorded_and_changing_it_needs_a_reason(self):
+    def test_role_is_recorded_and_changing_it_needs_no_note(self):
         school = self.points[1]
         body = dict(action='SAVE_SELECTION', manual_position=dict(longitude=along(100)[0], latitude=along(100)[1]),
                     role='SCHOOL_STOP')
-        self.assertEqual(self.decide(school, body, 'r1').status_code, 422)
-        body['basis'] = dict(text='Drop-off loop inside the school grounds')
-        self.assertEqual(self.decide(school, body, 'r2').get_json()['role'], 'SCHOOL_STOP')
+        self.assertEqual(self.decide(school, body, 'r1').get_json()['role'], 'SCHOOL_STOP')
         self.assertEqual(self.view()['run']['stops'][1]['role'], 'SCHOOL_STOP')
 
     def test_moving_an_anchor_rederives_dependents_without_moving_them(self):
@@ -294,9 +305,12 @@ class PointReviewTest(ReviewFixture, unittest.TestCase):
         self.assertEqual(len(rederived), 1)
         self.assertAlmostEqual(rederived[0]['coordinates'][0], along(100)[0], places=5)
         self.assertEqual((stop['location_state'], stop['map']['coordinates']), ('CONFIRMED', along(300)))
-        self.assertEqual([c.object_id for c in self.open_conflicts('BASELINE_CHANGED')], [stop2])
+        # Stop 1 had no position when saved; a check offered it the route-book position back from stop 2,
+        # so placing it 200 m from there is flagged on stop 1 as well.
+        self.assertEqual(sorted(c.object_id for c in self.open_conflicts('BASELINE_CHANGED')),
+                         sorted([stop2, self.points[0]]))
         self.place(stop2, 100, 'b2')
-        self.assertEqual(self.open_conflicts('BASELINE_CHANGED'), [])
+        self.assertNotIn(stop2, [c.object_id for c in self.open_conflicts('BASELINE_CHANGED')])
 
     def test_other_users_and_frozen_versions_cannot_decide(self):
         from backend.db.seed import seed

@@ -8,7 +8,7 @@ after that commit; it never means the route was checked or approved.
 import json
 import math
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from .db import new_id, utcnow, write_tx
 from .db.schema import (POINT_ROLES, conflicts, manual_edits, point_candidates, point_decisions, processing_jobs,
@@ -108,6 +108,8 @@ def _own_draft(conn, actor, version_id):
     v = _readable(conn, actor, version_id)
     if v.content_state != 'DRAFT' or v.created_by != actor:
         raise StoreError('version_frozen', 409)
+    if v.archived_at is not None:
+        raise StoreError('version_archived', 409)   # replaced by a newer upload: history only
     return v
 
 
@@ -138,13 +140,16 @@ def decide_point(engine, actor_login, version_id, point_id, expected_revision, i
                 raise StoreError('candidate_mismatch', 422)
         new_role = role or point.point_role
         lon, lat = (candidate.lon, candidate.lat) if candidate else manual if manual else (None, None)
-        # A written reason is required whenever the choice is not the plain, single, uncontested candidate.
-        plan = conn.execute(select(point_candidates.c.id).where(
-            point_candidates.c.point_id == point.id, point_candidates.c.reference_only.is_(False))).all()
-        needs_text = (action == 'REOPEN' or manual is not None or new_role != point.point_role
-                      or (candidate is not None and (candidate.reference_only or len(plan) > 1)))
-        if needs_text and not _text(basis):
-            raise StoreError('basis_required', 422)
+        # A written note is always optional (REVIEW-UX-CORRECTIONS section 4 and the owner's decision of
+        # 2026-12-08): choosing one of the listed positions, placing one by hand, changing a role or reopening
+        # is recorded with who, when, and the before and after values; text is added only if the person wants.
+        from .recheck import plan_candidates  # local: recheck imports this module
+        everything = conn.execute(select(point_candidates).where(point_candidates.c.point_id == point.id)).all()
+        plan = plan_candidates(everything)
+        # Where the route was checked through this stop before the decision: the person's choice, else the
+        # single current candidate. Confirming that same position changes nothing on the route.
+        was_at = [point.selected_lon, point.selected_lat] if point.selected_lon is not None else \
+            ([plan[0].lon, plan[0].lat] if len(plan) == 1 else None)
         previous = dict(role=point.point_role, state=point.location_state, candidate_id=point.selected_candidate_id,
                         position=[point.selected_lon, point.selected_lat] if point.selected_lon is not None else None,
                         decision_id=point.current_decision_id)
@@ -157,7 +162,7 @@ def decide_point(engine, actor_login, version_id, point_id, expected_revision, i
             candidate_ref = candidate.id if candidate else None
         revision, now, decision = v.draft_revision + 1, utcnow(), new_id()
         stored_basis = dict(text=_text(basis) or None, source_step_ids=basis.get('source_step_ids') or [],
-                            kind='written' if _text(basis) else 'structured_single_candidate')
+                            kind='written' if _text(basis) else 'structured_choice')
         conn.execute(point_decisions.insert().values(
             id=decision, version_id=v.id, point_id=point.id, action=action, candidate_id=candidate_ref,
             lon=lon if action != 'REOPEN' else None, lat=lat if action != 'REOPEN' else None,
@@ -169,7 +174,8 @@ def decide_point(engine, actor_login, version_id, point_id, expected_revision, i
             location_state=state, current_decision_id=decision, updated_at=now))
         conn.execute(trip_versions.update().where(trip_versions.c.id == v.id).values(
             draft_revision=revision, calibration_revision=v.calibration_revision + 1, saved_at=now, saved_by=actor))
-        moved = [lon, lat] != (previous['position'] or [None, None]) or new_role != point.point_role
+        now_at = [lon, lat] if lon is not None else ([plan[0].lon, plan[0].lat] if len(plan) == 1 else None)
+        moved = now_at != was_at or new_role != point.point_role
         conn.execute(manual_edits.insert().values(
             id=new_id(), version_id=v.id, object_type='POINT', object_id=point.id, field='location',
             before_json=json.dumps(previous), after_json=json.dumps(dict(role=new_role, state=state,
@@ -184,10 +190,19 @@ def decide_point(engine, actor_login, version_id, point_id, expected_revision, i
                 state='RESOLVED', resolution='point_confirmed', basis=f'decision:{decision}', resolved_by=actor,
                 resolved_at=now))
         affected_points, segments, job = [point.id], [], None
-        if action != 'REOPEN' and (moved or action == 'CONFIRM'):
+        if moved:
+            # The route through this stop changed: its segments and the points inferred from it are checked
+            # again. Their current items stay listed, marked as updating, until the check replaces them.
             affected_points += dependents(conn, v.id, point.id)
             segments = _stale_segments(conn, v.id, affected_points)
             job = queue_recheck(conn, actor, v.id, revision, 'point_decision', affected_points, segments)
+        else:
+            # Same position, same role: nothing is rerouted. Only the length classification of this stop's own
+            # segments can change (both ends confirmed -> recorded; reopened -> listed again).
+            from .recheck import reclassify_lengths  # local: recheck imports this module
+            segments = reclassify_lengths(conn, v, point.id, now)
+        from .location_library import record_point  # a confirmed position joins the library; reopening retires it
+        record_point(conn, v.id, point.id, now)
         _audit(conn, actor, f'POINT_{action}', 'version_point', point.id, v.id, idem_key, decision_id=decision)
         receipt = dict(saved_at=now, draft_revision=revision, version_id=v.id, point_id=point.id,
                        location_state=state, role=new_role, decision_id=decision,
@@ -219,8 +234,8 @@ def accept_conflict(engine, actor_login, version_id, conflict_id, expected_revis
             raise StoreError('conflict_not_open', 409)
         if row.kind not in ACCEPTABLE_KINDS or json.loads(row.detail_json or '{}').get('acceptable') is False:
             raise StoreError('conflict_needs_fix', 422)
-        if not text:
-            raise StoreError('basis_required', 422)
+        # One click for every acceptable item; a note is optional. Route errors are never acceptable (above).
+        text = text or ('route_book_length_confirmed' if row.kind == 'DISTANCE_MISMATCH' else 'confirmed_without_note')
         revision, now = v.draft_revision + 1, utcnow()
         conn.execute(conflicts.update().where(conflicts.c.id == row.id).values(
             state='ACCEPTED_WITH_BASIS', resolution='accepted_with_basis', basis=text, resolved_by=actor,
@@ -275,8 +290,15 @@ def checks(engine, actor_login, version_id):
                                  ('NOT_CHECKED', 'STALE', 'FAILED') else 'STALE',
                                  current=current, checked_at=seg.checked_at, input_revision=seg.input_revision))
         jobs = [dict(id=j.id, state=j.state, input_revision=j.input_revision, error_code=j.error_code,
-                     created_at=j.created_at, finished_at=j.finished_at)
+                     created_at=j.created_at, started_at=j.started_at, finished_at=j.finished_at)
                 for j in conn.execute(select(processing_jobs).where(
                     processing_jobs.c.kind == 'ROUTE_RECHECK', processing_jobs.c.version_id == v.id)
                     .order_by(processing_jobs.c.created_at.desc()).limit(5))]
+        for job in jobs:
+            if job['state'] == 'QUEUED':   # checks of any Run the worker takes first (counts only, nothing else)
+                job['queue_ahead'] = conn.execute(select(func.count()).select_from(processing_jobs).where(
+                    processing_jobs.c.kind == 'ROUTE_RECHECK', processing_jobs.c.id != job['id'],
+                    (processing_jobs.c.state == 'RUNNING') | ((processing_jobs.c.state == 'QUEUED') &
+                                                             (processing_jobs.c.created_at < job['created_at']))
+                )).scalar()
         return dict(draft_revision=v.draft_revision, segments=segments, jobs=jobs)

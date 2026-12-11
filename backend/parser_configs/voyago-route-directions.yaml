@@ -1,0 +1,82 @@
+# Voyago "Route Directions" (built-in). Mirrors tools/v35-parse-check/parse_voyago.py
+# field for field; tests/test_parser_engine.py holds the two to the same output.
+# Patterns, columns and rules only: no code, no addresses, no names, no keys.
+format_id: voyago-route-directions
+title: Voyago Route Directions
+schema: 1
+
+detect:
+  page1_contains: ["Route Directions", "Run:"]
+
+page:
+  line_tolerance_pt: 3
+  bold_font_contains: Bold
+  columns:                         # x ranges in points
+    time:   [0, 80]
+    action: [80, 138]
+    desc:   [138, 360]
+    dir:    [360, 470]
+    dist:   [470, 600]
+  split_glued:                     # text overflowing into the next column ("LeftCARP")
+    boundary: action
+    prefixes: [Start, Continue, Left, Right, Straight, Slight, Sharp, U-Turn, End]
+
+lines:                             # whole-line rules, first match wins
+  - {startswith: "Route Directions", do: skip}
+  - {regex: '^Route: (?P<route>V\d+)$', do: header}
+  - {regex: '^Generated: (?P<generated>.+?) (\d+) of (\d+)$', do: generated}
+  - startswith: "Driver:"
+    do: header
+    search: {operator: 'Operator:\s*(\S+)', capacity: 'Capacity:\s*(\S+)', vehicle: 'Vehicle:\s*(\S+)'}
+  - {startswith: "Description:", run: absent, do: header, rest_as: description}
+  - {startswith: "Schools:", run: absent, do: header, rest_as: schools}
+  - {contains: "= Met at Bus", do: legend}
+  - {regex: '^Run: (?P<run>\S+)\s+Description: (?P<description>.*?)\s+Frequency: (?P<frequency>\S+)$', do: start_run}
+  - regex: '^Riders: (?P<h_riders>\d+) Stops: (?P<h_stops>\d+) Start Time: (?P<h_start>\S+ [AP]M)\s+End Time: (?P<h_end>\S+ [AP]M) \((?P<h_minutes>[\d.]+) min\)\s+Distance: (?P<h_distance>[\d.]+ k?m)$'
+    run: present
+    do: run
+    types: {h_riders: int, h_stops: int, h_minutes: float}
+  - {startswith: "Schools:", run: present, do: run, rest_as: schools}
+  - {startswith: "Time Action Description", do: skip}
+
+before_first_run: warn
+
+rows:                              # column rules inside a Run, first match wins
+  - kind: student                  # "SCH: GR Last, First*"
+    when: {first_x0_lt: 30, first_word: '^[A-Z]{2,4}:$'}
+    school_word: 0
+    strip_suffix: ":"
+    grade_word: 1
+    name_from_word: 2
+    trailing_flags: {"*": met_at_bus, "^": bus_patroller}
+  - kind: note                     # regular font in the description column, under a student
+    when: {bold: false, first_x0_in: [142, 160], empty: [time, action], after: [student, note]}
+    orphan_issue: true
+  - kind: continue_action          # "Sharp" / "Right" wrapped onto two lines
+    when: {filled: [action], empty: [time, desc, dir, dist], after: [move]}
+  - kind: extra_time               # second time at a school stop
+    when: {filled: [time], empty: [action, desc]}
+  - kind: continue_stop            # stop name wrapped; bold like the stop line
+    when: {bold: true, filled: [desc], empty: [time, action], after: [stop]}
+  - kind: stop
+    when: {any_filled: [time, action], col_startswith: {action: Stop}}
+    number: {col: action, regex: '^Stop\s*(?P<seq>\d+)$'}
+    number_fallback: {when_col: action, when_regex: '^Stop$', col: desc, regex: '^(?P<seq>\d+)\s+(?P<rest>.*)$'}
+  - kind: move
+    when: {any_filled: [time, action]}
+
+stop_name:
+  load_regex: '\s*\((?P<load>\d+)\)\s*(?P<crossing>\(C\))?\s*$'
+  qualifier_regex: '\((NW|NE|SW|SE|N|S|E|W)\)'
+
+distance:
+  regex: '^(?P<value>[\d.]+)\s*(?P<unit>m|km)$'
+  units: {m: 1, km: 1000}
+
+notes:
+  kinds:
+    medical: 'ASTHMA|INHALER|EPI ?PEN|ALLERG|ANAPHYL|SEIZURE|EPILEP|DIABET|INSULIN|MEDICAL|MEDICATION|HEART'
+  default_kind: admin
+  date_regex: 'EFFECTIVE|\bTILL\b|\bUNTIL\b|\bSTARTING\b|\bAS OF\b|\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\b|\b\d{1,2}(ST|ND|RD|TH)\b'
+
+checks: [route_totals]

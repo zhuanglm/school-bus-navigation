@@ -11,11 +11,12 @@ import re
 from sqlalchemy import and_, func, or_, select
 
 from .db import new_id, utcnow, write_tx
+from .student_view import MET_AT_BUS, PATROL, summary as student_summary
 from .db.schema import (areas, audit_log, authority_operators, conflicts, idempotency_records, operators,
                         parse_results, point_candidates, point_decisions, processing_jobs, school_years, schools, source_files,
                         transport_authorities, trip_grants, trip_versions, trips, upload_runs, users,
                         version_dates, version_moves, version_points, version_schools, version_segments,
-                        version_steps, version_stops, version_student_notes, version_students)
+                        version_run_notes, version_steps, version_stops, version_student_notes, version_students)
 
 ADAPTER, ADAPTER_VERSION = 'voyago', 'v35-dev-1'
 BODY_GROUPS = ('MINIVAN', 'MINIBUS', 'BIG_YELLOW', 'UNKNOWN')
@@ -26,13 +27,31 @@ CANDIDATE_SOURCE = {'intersection_candidate': 'INTERSECTION', 'address_candidate
 
 
 # Conflicts that may be accepted with a written basis instead of being fixed (PRD 7.5).
-ACCEPTABLE_KINDS = ('DISTANCE_MISMATCH', 'CHECK_NOT_IMPLEMENTED', 'SOURCE_MISMATCH', 'U_TURN')
+# Checks not implemented yet are listed truthfully and never settled with text (REVIEW-UX-CORRECTIONS 2.1).
+ACCEPTABLE_KINDS = ('DISTANCE_MISMATCH', 'SOURCE_MISMATCH', 'U_TURN')
 
 
 class StoreError(Exception):
     def __init__(self, code, status=400, **extra):
         super().__init__(code)
         self.code, self.status, self.extra = code, status, extra
+
+
+# Where something sits in the PDF (pages) and parser diagnostics are not route content: the same Run printed
+# in another route book, or parsed by a newer parser, must still count as the same.
+_LAYOUT_KEYS = frozenset(('map', 'vehicle', 'status', 'page', 'page_start', 'parser_issue_count', 'checks'))
+
+
+def _without_layout(value):
+    if isinstance(value, dict):
+        return {k: _without_layout(v) for k, v in value.items() if k not in _LAYOUT_KEYS}
+    if isinstance(value, list):
+        return [_without_layout(v) for v in value]
+    return value
+
+
+def source_content_hash(header, run):
+    return canonical_hash(dict(header=header, run=_without_layout(run)))
 
 
 def canonical_hash(value):
@@ -149,14 +168,23 @@ def load_parse(conn, cipher, parse_id):
 
 # --- Save one Run ---------------------------------------------------------------
 
-def save_run(engine, cipher, actor_login, job_id, run_index, idem_key, choice, job=None):
+def save_run(engine, cipher, actor_login, job_id, run_index, idem_key, choice, job=None, *, compare_only=False):
+    # choice['decision']: None the first time; KEEP or UPDATE once the differences were shown (PRD 6.3).
     """Create or restore the actor's draft for one Run. Idempotent per key."""
     body_group, wheelchair = choice.get('body_group'), choice.get('wheelchair_accessible')
     if body_group not in BODY_GROUPS or wheelchair not in (True, False, None):
         raise StoreError('invalid_vehicle')
     if not idem_key or len(idem_key) > 128:
         raise StoreError('idempotency_key_required')
-    req = request_hash(dict(job=job_id, run=run_index, body_group=body_group, wheelchair=wheelchair))
+    decision = None if compare_only else choice.get('decision')
+    if decision not in (None, 'KEEP', 'UPDATE'):
+        raise StoreError('invalid_decision')
+    # A choice is bound to the baseline whose differences were shown (PRD 6.6).
+    seen = choice.get('baseline_version_id')
+    if decision is not None and (not isinstance(seen, str) or not seen or len(seen) > 64):
+        raise StoreError('baseline_version_required')
+    req = request_hash(dict(job=job_id, run=run_index, body_group=body_group, wheelchair=wheelchair,
+                            decision=decision, baseline=seen, compare_only=compare_only))
     resource = f'{job_id}:{run_index}'
     with write_tx(engine) as conn:
         actor = user_id(conn, actor_login)
@@ -177,16 +205,17 @@ def save_run(engine, cipher, actor_login, job_id, run_index, idem_key, choice, j
             raise StoreError('run_parse_failed', 422)
         live = (job or {}).get('result') if job and job.get('owner') == actor_login else None
         receipt = _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, idem_key,
-                                   live['runs'][run_index] if live else None)
+                                   live['runs'][run_index] if live else None, decision, seen, compare_only)
         _remember(conn, actor, 'save_run', resource, idem_key, req, receipt)
         return receipt
 
 
-def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, operation, run=None):
+def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, operation, run=None, decision=None,
+                     seen=None, compare_only=False):
     # Restore: the same upload Run already has this actor's open draft.
     if run_row.workspace_version_id:
         draft = conn.execute(select(trip_versions).where(trip_versions.c.id == run_row.workspace_version_id)).first()
-        if draft and draft.created_by == actor and draft.content_state == 'DRAFT':
+        if draft and draft.created_by == actor and draft.content_state == 'DRAFT' and draft.archived_at is None:
             return _receipt(conn, draft, run_row, 'RESTORED')
     if run is None:  # the Run itself was never stored: it lives only in the live upload job
         raise StoreError('expired', 410)
@@ -209,26 +238,82 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
     trip_id = trip.id if trip else new_id()
     if not trip:
         conn.execute(trips.insert().values(id=trip_id, created_by=actor, created_at=utcnow(), **identity))
-    source_hash = canonical_hash(dict(header=header, run={k: v for k, v in run.items()
-                                                          if k not in ('map', 'vehicle', 'status')}))
+    source_hash = source_content_hash(header, run)
     # Same source content as one of this actor's open drafts: restore it rather
     # than creating a second draft that would ignore saved calibration.
     same = conn.execute(select(trip_versions).where(
         trip_versions.c.trip_id == trip_id, trip_versions.c.source_semantic_hash == source_hash,
-        trip_versions.c.created_by == actor, trip_versions.c.content_state == 'DRAFT')).first()
+        trip_versions.c.created_by == actor, *open_draft())).first()
     _grant(conn, actor, trip_id, year.id, run_row.id, run)
     if same:
         conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
                      .values(workspace_version_id=same.id, outcome='DRAFT'))
         return _receipt(conn, same, run_row, 'RESTORED')
+    # Same content as the version in use or an approved one waiting for its date: reuse it. A PDF cannot tell
+    # whether it is older or newer, so matching a superseded or withdrawn version is never reused: the upload is
+    # compared with the current baseline below and the person chooses; the match is shown as a fact only.
     frozen = conn.execute(select(trip_versions).where(
         trip_versions.c.trip_id == trip_id, trip_versions.c.source_semantic_hash == source_hash,
-        trip_versions.c.content_state == 'FROZEN')).first()
+        trip_versions.c.content_state == 'FROZEN',
+        trip_versions.c.lifecycle_state.in_(('ACTIVE', 'PENDING_EFFECTIVE')))).first()
     if frozen:
         # Calibrated frozen result already exists: reuse, never overwrite it.
         conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
                      .values(resolved_version_id=frozen.id, outcome='REUSED'))
         return _receipt(conn, frozen, run_row, 'REUSED_FROZEN')
+    # Update of an existing route (PRD 6.0 / 6.3): list the differences first; nothing is created until the
+    # person keeps the baseline or updates it with this upload. Baseline, in order: the version in use; else an
+    # approved version waiting for its date; else this person's own latest draft. Other people's unpublished
+    # drafts are never a baseline and never shown.
+    active = conn.execute(select(trip_versions).where(trip_versions.c.trip_id == trip_id,
+                                                      trip_versions.c.lifecycle_state == 'ACTIVE')).first()
+    baseline, kind = active, 'ACTIVE'
+    if baseline is None:
+        baseline, kind = conn.execute(select(trip_versions).where(
+            trip_versions.c.trip_id == trip_id, trip_versions.c.lifecycle_state == 'PENDING_EFFECTIVE')
+            .order_by(trip_versions.c.version_no.desc())).first(), 'PENDING_EFFECTIVE'
+    if baseline is None:
+        baseline, kind = conn.execute(select(trip_versions).where(
+            trip_versions.c.trip_id == trip_id, trip_versions.c.created_by == actor,
+            *open_draft()).order_by(trip_versions.c.version_no.desc())).first(), 'OWN_DRAFT'
+    pairs = []
+    if decision is not None and seen != (baseline.id if baseline is not None else None):
+        # The baseline changed after the differences were shown (someone published, or the draft went away):
+        # never act on a version the person has not seen. Show the current differences and ask again.
+        differences = None
+        if baseline is not None:
+            from .run_diff import diff as run_diff
+            differences = run_diff(conn, baseline, json.loads(baseline.header_json or '{}'), run, cipher)[0]
+            differences.update(baseline=kind, baseline_version_id=baseline.id)
+        return dict(outcome='NEEDS_DECISION', baseline_changed=True, upload_run_id=run_row.id,
+                    run_index=run_row.run_index, trip_id=trip_id, version_id=None, differences=differences)
+    if baseline is not None:
+        from .run_diff import diff as run_diff
+        differences, pairs = run_diff(conn, baseline, json.loads(baseline.header_json or '{}'), run, cipher)
+        differences.update(baseline=kind, baseline_version_id=baseline.id)
+        earlier = conn.execute(select(trip_versions.c.version_no, trip_versions.c.lifecycle_state).where(
+            trip_versions.c.trip_id == trip_id, trip_versions.c.source_semantic_hash == source_hash,
+            trip_versions.c.content_state == 'FROZEN', trip_versions.c.id != baseline.id)
+            .order_by(trip_versions.c.version_no.desc())).first()
+        if earlier:  # a fact to help the choice, not a judgement that the PDF is old
+            differences['same_as'] = dict(version_no=earlier.version_no, lifecycle_state=earlier.lifecycle_state)
+        if decision is None:
+            return dict(outcome='NEEDS_DECISION', upload_run_id=run_row.id, run_index=run_row.run_index,
+                        trip_id=trip_id, version_id=None, differences=differences)
+        if decision == 'KEEP':
+            _audit(conn, actor, 'UPDATE_DECLINED', 'trip_version', baseline.id, baseline.id, operation,
+                   upload_run=run_row.id, baseline=kind)
+            if kind == 'OWN_DRAFT':  # keep working on the earlier draft
+                conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
+                             .values(workspace_version_id=baseline.id, outcome='DRAFT'))
+                return _receipt(conn, baseline, run_row, 'KEPT')
+            conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
+                         .values(resolved_version_id=baseline.id, outcome='REUSED'))
+            return _receipt(conn, baseline, run_row, 'KEPT')
+    if compare_only:
+        # The upload may register metadata and access, but never stores Run content or creates a draft.
+        return dict(outcome='NEW', upload_run_id=run_row.id, run_index=run_row.run_index,
+                    trip_id=trip_id, version_id=None)
     version_no = (conn.execute(select(func.max(trip_versions.c.version_no))
                                .where(trip_versions.c.trip_id == trip_id)).scalar() or 0) + 1
     base = conn.execute(select(trip_versions.c.id).where(trip_versions.c.trip_id == trip_id,
@@ -248,11 +333,81 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
                                                                            run_row.default_wheelchair)
         else 'user_confirmed_per_run', created_by=actor, created_at=now, saved_by=actor, saved_at=now))
     _write_content(conn, cipher, version, authority, run, parsed)
+    _archive_replaced(conn, actor, trip_id, version, operation)
+    if pairs:
+        _carry_unchanged(conn, version, baseline, pairs)
+    from .location_library import apply as offer_library  # library first: shown before map and inference
+    offer_library(conn, version)
     conn.execute(upload_runs.update().where(upload_runs.c.id == run_row.id)
                  .values(workspace_version_id=version, outcome='DRAFT'))
     _audit(conn, actor, 'DRAFT_SAVED', 'trip_version', version, version, operation, upload_run=run_row.id)
     draft = conn.execute(select(trip_versions).where(trip_versions.c.id == version)).first()
+    from .review import queue_recheck  # local: review depends on this module
+    queue_recheck(conn, actor, version, draft.draft_revision, 'saved')  # automatic checks start at once
     return _receipt(conn, draft, run_row, 'CREATED')
+
+
+def preview_baseline(conn, actor_login, authority_operator_id, header, run):
+    """Read-only: the version a save of this Run would be compared with, if the person may read it.
+
+    Same trip identity and baseline order as _save_run_locked (in use, else approved and waiting, else the
+    person's own latest draft). Writes nothing; used by the upload preview (route_pipeline).
+    """
+    actor = conn.execute(select(users.c.id).where(users.c.login == actor_login, users.c.status == 'ACTIVE')).scalar()
+    year = conn.execute(select(school_years.c.id).where(school_years.c.status == 'ACTIVE')
+                        .order_by(school_years.c.code.desc())).first()
+    authority = conn.execute(select(authority_operators.c.authority_id)
+                             .where(authority_operators.c.id == authority_operator_id)).scalar()
+    if actor is None or year is None or authority is None:
+        return None
+    area = conn.execute(select(areas.c.id).where(areas.c.authority_id == authority, areas.c.is_unassigned.is_(True))).scalar()
+    trip = conn.execute(select(trips.c.id).filter_by(
+        authority_operator_id=authority_operator_id, school_year_id=year.id, area_id=area,
+        main_route=_normal((header or {}).get('route')) or 'UNKNOWN', full_run=_normal(run.get('run')),
+        shift=_shift(run))).scalar()
+    if trip is None:
+        return None
+    for where in ((trip_versions.c.lifecycle_state == 'ACTIVE',),
+                  (trip_versions.c.lifecycle_state == 'PENDING_EFFECTIVE',),
+                  (trip_versions.c.created_by == actor, *open_draft())):
+        baseline = conn.execute(select(trip_versions).where(trip_versions.c.trip_id == trip, *where)
+                                .order_by(trip_versions.c.version_no.desc())).first()
+        if baseline is not None:
+            try:
+                _readable(conn, actor, baseline.id)
+            except StoreError:
+                return None
+            return baseline
+    return None
+
+
+CARRIED = 'unchanged_from_active'
+
+
+def _carry_unchanged(conn, version, active, pairs):
+    """Unchanged stops keep the position a person confirmed in the version in use, as their only candidate.
+
+    Unchanged = same name and corner, same time and students, same roads before and after. The automatic
+    check finds it normal; it is never written as a new human confirmation.
+    """
+    new_points = {r.stop_seq: r for r in conn.execute(
+        select(version_points.c.id, version_points.c.step_seq, version_points.c.location_state,
+               version_stops.c.stop_seq).join(version_stops, version_stops.c.id == version_points.c.stop_id)
+        .where(version_points.c.version_id == version))}
+    now = utcnow()
+    for old, new, unchanged in pairs:
+        point, target = old.get('point'), new_points.get(new['seq'])
+        if not unchanged or point is None or target is None or point.location_state != 'CONFIRMED' \
+                or point.selected_lon is None:
+            continue
+        conn.execute(point_candidates.insert().values(
+            id=new_id(), version_id=version, point_id=target.id, lon=point.selected_lon, lat=point.selected_lat,
+            source_type='INHERITED', label=f'v{active.version_no}', source_step_seq=target.step_seq,
+            evidence_json=json.dumps(dict(origin=CARRIED, base_version_id=active.id, base_point_id=point.id)),
+            inherited_decision_id=point.current_decision_id, input_revision=1, created_at=now))
+        if target.location_state == 'UNLOCATED':
+            conn.execute(version_points.update().where(version_points.c.id == target.id)
+                         .values(location_state='HAS_CANDIDATES'))
 
 
 def _grant(conn, actor, trip_id, year, upload_run, run):
@@ -280,6 +435,7 @@ def _receipt(conn, version, run_row, outcome):
 
 def _write_content(conn, cipher, version, authority, run, parsed):
     stop_ids, move_ids, school_ids = {}, {}, {}
+    _write_run_notes(conn, cipher, version, run.get('comments'))
 
     def school(code):
         code = _normal(code)
@@ -356,6 +512,10 @@ def _conflict(conn, version, object_type, object_id, kind, blocking=True, **deta
 
 def _write_point(conn, version, stop, stop_id, step_seq):
     location = stop.get('map') or {}
+    if location.get('status') == 'fixed_position':
+        # A carried or library position is offered again on save (_carry_unchanged, location_library.apply)
+        # with its own evidence; the map's own result is kept as this Run's candidate.
+        location = location.get('original_location') or {}
     point = new_id()
     conn.execute(version_points.insert().values(
         id=point, version_id=version, point_role='STOP', stop_id=stop_id, step_seq=step_seq,
@@ -394,7 +554,9 @@ def _write_point(conn, version, stop, stop_id, step_seq):
     if len(plan) > 1:
         _conflict(conn, version, 'POINT', point, 'MULTI_CANDIDATE', candidates=len(plan))
     if not plan:
-        _conflict(conn, version, 'POINT', point, 'UNLOCATED', reason=location.get('reason') or status)
+        _conflict(conn, version, 'POINT', point, 'UNLOCATED', reason=location.get('reason') or status,
+                  **({'roads': location['roads']} if location.get('roads') else {}),
+                  **({'inference_error': location['inference_error']} if location.get('inference_error') else {}))
     return point
 
 
@@ -405,8 +567,9 @@ def _write_student(conn, cipher, version, stop_id, seq, student, school_id):
     blob, kv = cipher.encrypt_json(payload, cipher.context('version_students', 'enc_payload', sid, version))
     conn.execute(version_students.insert().values(
         id=sid, version_id=version, stop_id=stop_id, seq=seq, enc_payload=blob, key_version=kv, school_id=school_id,
-        grade=student.get('grade'), curbside='*' in flags or 'curbside' in flags,
-        patrol='^' in flags or 'patrol' in flags))
+        # The parser writes met_at_bus / bus_patroller; '*' / '^' are the printed marks.
+        grade=student.get('grade'), curbside=any(f in MET_AT_BUS for f in flags),
+        patrol=any(f in PATROL for f in flags)))
     notes = student.get('notes') or []
     if notes:
         nid = new_id()
@@ -419,6 +582,24 @@ def _write_student(conn, cipher, version, stop_id, seq, student, school_id):
         conn.execute(version_student_notes.insert().values(id=nid, version_id=version, student_id=sid,
                                                            enc_note=note_blob, key_version=nkv,
                                                            suggested_category=category))
+
+
+def _write_run_notes(conn, cipher, version, comments):
+    """Run-level comments (BusPlanner "Comment 1"): free text that may name a student, so encrypted (PRD 11)."""
+    if not comments:
+        return
+    nid = new_id()
+    blob, kv = cipher.encrypt_json(dict(comments=list(comments)),
+                                   cipher.context('version_run_notes', 'enc_note', nid, version))
+    conn.execute(version_run_notes.insert().values(id=nid, version_id=version, enc_note=blob, key_version=kv))
+
+
+def run_notes(conn, cipher, version_id):
+    row = conn.execute(select(version_run_notes).where(version_run_notes.c.version_id == version_id)).first()
+    if row is None:
+        return []
+    return cipher.decrypt_json(row.enc_note, cipher.context('version_run_notes', 'enc_note', row.id,
+                                                            version_id)).get('comments') or []
 
 
 # --- Authorisation and reads ------------------------------------------------------
@@ -446,8 +627,7 @@ def library(engine, actor_login):
         actor = user_id(conn, actor_login)
         granted = select(trip_grants.c.trip_id).where(trip_grants.c.user_id == actor,
                                                       trip_grants.c.revoked_at.is_(None))
-        own = select(trip_versions.c.trip_id).where(trip_versions.c.created_by == actor,
-                                                    trip_versions.c.content_state == 'DRAFT')
+        own = select(trip_versions.c.trip_id).where(trip_versions.c.created_by == actor, *open_draft())
         trip_rows = conn.execute(select(trips, transport_authorities.c.code.label('authority'),
                                         operators.c.code.label('operator'), school_years.c.code.label('school_year'))
                                  .join(authority_operators, authority_operators.c.id == trips.c.authority_operator_id)
@@ -462,17 +642,20 @@ def library(engine, actor_login):
                 or_(trip_versions.c.content_state == 'FROZEN',
                     and_(trip_versions.c.created_by == actor, trip_versions.c.content_state == 'DRAFT')))
                 .order_by(trip_versions.c.version_no)).all()
-            if not versions:
-                continue
+            if not any(v.content_state == 'FROZEN' or v.archived_at is None for v in versions):
+                continue   # only replaced drafts left: nothing to review or use
             school_codes = sorted({r.code for r in conn.execute(
                 select(schools.c.code).join(version_schools, version_schools.c.school_id == schools.c.id)
                 .where(version_schools.c.version_id.in_([v.id for v in versions])))})
             card = dict(trip_id=t.id, run=t.full_run, main_route=t.main_route, shift=t.shift, authority=t.authority,
                         operator=t.operator, school_year=t.school_year, schools=school_codes,
-                        active=None, pending=[], drafts=[])
+                        active=None, pending=[], drafts=[], archived=[])
             for v in versions:
                 summary = _version_summary(conn, v)
-                if v.content_state == 'DRAFT':
+                if v.content_state == 'DRAFT' and v.archived_at is not None:
+                    card['archived'].append(dict(summary, archived_at=v.archived_at,
+                                                 replaced_by_version_id=v.replaced_by_version_id))  # history only
+                elif v.content_state == 'DRAFT':
                     card['drafts'].append(summary)
                 elif v.lifecycle_state == 'ACTIVE':
                     card['active'] = summary
@@ -489,13 +672,74 @@ def _version_summary(conn, v):
                          .where(version_points.c.version_id == v.id)).scalar()
     confirmed = conn.execute(select(func.count()).select_from(version_points).where(
         version_points.c.version_id == v.id, version_points.c.location_state == 'CONFIRMED')).scalar()
+    from .recheck import point_hashes  # local: recheck depends on this module
+    hashes = point_hashes(conn, v) if v.content_state == 'DRAFT' else {}
+    automatic = sum(1 for p in conn.execute(select(version_points.c.id, version_points.c.auto_input_hash).where(
+        version_points.c.version_id == v.id, version_points.c.location_state != 'CONFIRMED',
+        version_points.c.selected_lon.is_(None), version_points.c.auto_state == 'NORMAL'))
+        if p.auto_input_hash is not None and p.auto_input_hash == hashes.get(p.id))
     open_blocking = conn.execute(select(func.count()).select_from(conflicts).where(
         conflicts.c.version_id == v.id, conflicts.c.state == 'OPEN', conflicts.c.blocking.is_(True))).scalar()
     return dict(version_id=v.id, version_no=v.version_no, content_state=v.content_state,
                 lifecycle_state=v.lifecycle_state, draft_revision=v.draft_revision,
                 body_group=v.body_group_confirmed, wheelchair=v.wheelchair_confirmed,
                 effective_from=v.effective_from, saved_at=v.saved_at or v.created_at,
-                points_total=total, points_confirmed=confirmed, open_blocking_issues=open_blocking)
+                points_total=total, points_confirmed=confirmed, points_automatic=automatic,
+                points_resolved=confirmed + automatic, open_blocking_issues=open_blocking)
+
+
+def _library_evidence(c):
+    """Where a library position came from: when it was confirmed and whether the bus arrived the same way."""
+    from .location_library import is_library
+    if not is_library(c):
+        return None
+    e = json.loads(c.evidence_json or '{}')
+    return dict(confirmed_at=e.get('confirmed_at'), approach_dir=e.get('approach_dir'),
+                same_direction=e.get('same_direction'))
+
+
+def open_draft():
+    """Where-clause parts of a draft still in review (not replaced by a newer upload)."""
+    return (trip_versions.c.content_state == 'DRAFT', trip_versions.c.archived_at.is_(None))
+
+
+def _archive_replaced(conn, actor, trip_id, version, operation=None):
+    """A new draft from an upload replaces this person's other open drafts of the same trip.
+
+    They leave review and are kept as history (archived_at, replaced_by_version_id); nothing is deleted.
+    A version in use or approved and waiting stays as it is until the new draft is approved (approval.py).
+    """
+    now = utcnow()
+    for old in conn.execute(select(trip_versions.c.id).where(
+            trip_versions.c.trip_id == trip_id, trip_versions.c.created_by == actor,
+            trip_versions.c.id != version, *open_draft())).all():
+        conn.execute(trip_versions.update().where(trip_versions.c.id == old.id)
+                     .values(archived_at=now, replaced_by_version_id=version))
+        _audit(conn, actor, 'DRAFT_ARCHIVED', 'trip_version', old.id, old.id, operation, replaced_by=version)
+    return now
+
+
+def _point_review(p, v, current_hash):
+    """What a point needs from a person, from the server's own records; automatic and human results stay apart."""
+    detail = json.loads(p.auto_detail_json) if p.auto_detail_json else None
+    current = p.auto_input_hash is not None and p.auto_input_hash == current_hash
+    updating = False
+    if p.location_state == 'CONFIRMED':
+        state = 'CONFIRMED'                      # a person confirmed it
+    elif v.content_state != 'DRAFT':
+        state = 'AUTO_NORMAL' if p.auto_state == 'NORMAL' else 'NEEDS_REVIEW'
+    elif p.selected_lon is not None:
+        state = 'NEEDS_REVIEW'                   # a person started another choice: finish it
+    elif p.auto_state is None:
+        state = 'NOT_CHECKED'                    # never checked yet
+    elif not current:
+        # Being checked again: keep showing the last result, marked as updating, so nothing disappears.
+        state, updating = {'NORMAL': 'AUTO_NORMAL'}.get(p.auto_state, 'NEEDS_REVIEW'), True
+    else:
+        state = {'NORMAL': 'AUTO_NORMAL'}.get(p.auto_state, 'NEEDS_REVIEW')
+    return dict(state=state, updating=updating, auto_state=p.auto_state, auto=detail, auto_current=current,
+                auto_rule=p.auto_rule,
+                checked_at=p.auto_checked_at)
 
 
 def version_view(engine, actor_login, version_id):
@@ -520,12 +764,16 @@ def version_view(engine, actor_login, version_id):
                      for d in conn.execute(select(point_decisions).where(
                          point_decisions.c.id.in_([p.current_decision_id for p in points.values()
                                                    if p.current_decision_id])))}
+        summaries = _stop_summaries(conn, v.id)
         counts = dict(conn.execute(select(version_students.c.stop_id, func.count()).where(
             version_students.c.version_id == v.id).group_by(version_students.c.stop_id)).all())
+        from .recheck import plan_candidates, point_hashes  # local: recheck depends on this module
+        from .location_library import is_library
+        hashes = point_hashes(conn, v) if v.content_state == 'DRAFT' else {}
         out_stops = []
         for s in stops:
             p = points.get(s.id)
-            plan = [c for c in cands.get(p.id, []) if not c.reference_only] if p else []
+            plan = plan_candidates(cands.get(p.id, [])) if p else []
             ref = next((c for c in cands.get(p.id, []) if c.reference_only), None) if p else None
             evidence = json.loads(plan[0].evidence_json) if plan else (json.loads(ref.evidence_json) if ref else {})
             location = dict(evidence)
@@ -540,16 +788,20 @@ def version_view(engine, actor_login, version_id):
             out_stops.append(dict(seq=s.stop_seq, stop_id=s.id, point_id=p.id if p else None, time=s.planned_time_raw,
                                   raw=s.name_raw, name=s.base_name or s.name_raw, load=s.rider_count,
                                   crossing=s.crossing, page=s.source_page, students=None,
-                                  student_count=counts.get(s.id, 0), location_state=p.location_state if p else None,
+                                  student_count=counts.get(s.id, 0),
+                                  student_summary=summaries.get(s.id, student_summary([])),
+                                  location_state=p.location_state if p else None,
                                   role=p.point_role if p else None,
                                   selected_candidate_id=p.selected_candidate_id if p else None,
                                   decision=decisions.get(p.current_decision_id) if p else None,
                                   candidates=[dict(id=c.id, label=c.label, coordinates=[c.lon, c.lat],
                                                    source_type=c.source_type, reference_only=c.reference_only,
                                                    input_revision=c.input_revision,
-                                                   rederived=bool(json.loads(c.evidence_json or '{}').get('rederived')))
-                                              for c in cands.get(p.id, [])] if p else [],
-                                  map=location))
+                                                   rederived=bool(json.loads(c.evidence_json or '{}').get('rederived')),
+                                                   library=_library_evidence(c))
+                                              for c in sorted(cands.get(p.id, []), key=lambda c: not is_library(c))]
+                                  if p else [],
+                                  review=_point_review(p, v, hashes.get(p.id)) if p else None, map=location))
         out_steps = []
         for st in steps:
             if st.kind == 'STOP':
@@ -571,7 +823,7 @@ def version_view(engine, actor_login, version_id):
                         status=edges.get('status') or 'unresolved', check_state=seg.check_state,
                         check_current=seg.input_hash is not None and seg.input_hash == inputs[seg.id]['hash'],
                         route_book_m=edges.get('route_book_m'), per_road=edges.get('per_road'),
-                        distance_state=edges.get('distance_state'),
+                        distance_state=edges.get('distance_state'), dir_notes=edges.get('dir_notes'), bridge=edges.get('bridge'),
                         road_sequence=edges.get('road_sequence'), distance_m=edges.get('distance_m'),
                         turns_verified=False)
             if seg.geometry_json:
@@ -586,7 +838,8 @@ def version_view(engine, actor_login, version_id):
                                acceptable=c.kind in ACCEPTABLE_KINDS and detail.get('acceptable') is not False))
         located = sum(1 for s in out_stops if s['map'].get('coordinates'))
         return dict(version=dict(_version_summary(conn, v), trip_id=v.trip_id, run=trip.full_run,
-                                 main_route=trip.main_route, shift=trip.shift, editable=v.content_state == 'DRAFT'),
+                                 main_route=trip.main_route, shift=trip.shift, editable=v.content_state == 'DRAFT' and v.archived_at is None, archived_at=v.archived_at,
+                                 replaced_by_version_id=v.replaced_by_version_id),
                     header=dict(route=head.get('route'), operator=head.get('operator_raw'),
                                 vehicle=head.get('vehicle_raw'), capacity=head.get('capacity_raw')),
                     run=dict(run=trip.full_run, description=head.get('description'), frequency=head.get('frequency'),
@@ -600,7 +853,29 @@ def version_view(engine, actor_login, version_id):
                     issues=issues)
 
 
+def _stop_summaries(conn, version_id):
+    rows = conn.execute(select(version_students.c.stop_id, version_students.c.grade, version_students.c.curbside)
+                        .where(version_students.c.version_id == version_id)).all()
+    by_stop = {}
+    for r in rows:
+        by_stop.setdefault(r.stop_id, []).append((r.grade, r.curbside))
+    return {stop: student_summary(items) for stop, items in by_stop.items()}
+
+
+def stop_student_summary(engine, actor_login, version_id, stop_id):
+    """Counts for one stop: total and met-at-bus by grade. Nothing is decrypted; no name leaves the server."""
+    with engine.connect() as conn:
+        actor = user_id(conn, actor_login)
+        v = _readable(conn, actor, version_id)
+        stop = conn.execute(select(version_stops.c.id).where(version_stops.c.id == stop_id,
+                                                             version_stops.c.version_id == v.id)).first()
+        if not stop:
+            raise StoreError('not_found', 404)
+        return _stop_summaries(conn, v.id).get(stop_id, student_summary([]))
+
+
 def stop_students(engine, cipher, actor_login, version_id, stop_id):
+    """Not served to the browser until display of student names is authorised (PRD 11)."""
     """Authorise, then decrypt only this stop's students."""
     with engine.connect() as conn:
         actor = user_id(conn, actor_login)
@@ -644,6 +919,8 @@ def update_vehicle(engine, actor_login, version_id, expected_revision, idem_key,
             return done
         if v.content_state != 'DRAFT' or v.created_by != actor:
             raise StoreError('version_frozen', 409)
+        if v.archived_at is not None:
+            raise StoreError('version_archived', 409)
         if v.draft_revision != expected_revision:
             raise StoreError('revision_conflict', 412, draft_revision=v.draft_revision)
         revision = v.draft_revision + 1

@@ -18,8 +18,10 @@ from .db import new_id, utcnow, write_tx
 from .db.schema import (audit_log, authority_operators, conflicts, nav_ready_segments, point_candidates,
                         point_decisions, processing_jobs, transport_authorities, trip_grants, trip_versions, trips,
                         vehicle_routing_profiles, version_dates, version_moves, version_points, version_schools,
-                        version_segments, version_steps, version_stops, version_student_notes, version_students)
+                        version_run_notes, version_segments, version_steps, version_stops, version_student_notes, version_students)
 from .store import StoreError, _audit, _conflict, _idem, _readable, _remember, canonical_hash, request_hash, user_id
+from .store import CARRIED
+from prototype.road_geometry import meters
 
 
 def authority_today(conn, trip_id, now=None):
@@ -52,12 +54,18 @@ def effective_dates(conn, v):
 
 def gate(conn, actor, v):
     """The approval checklist for the current revision. Every item is checked; nothing is skipped."""
-    from .recheck import segment_inputs
+    from .recheck import point_hashes, segment_inputs
     points = conn.execute(select(version_points).where(version_points.c.version_id == v.id)).all()
     decisions = {d.id: d for d in conn.execute(select(point_decisions).where(point_decisions.c.version_id == v.id))}
-    unconfirmed = [p.id for p in points if p.location_state != 'CONFIRMED' or p.current_decision_id not in decisions
-                   or decisions[p.current_decision_id].action != 'CONFIRM']
     inputs = segment_inputs(conn, v)
+    hashes = point_hashes(conn, v)
+    # A position is acceptable when a person confirmed it, or the current automatic check found it normal
+    # and nobody has started a different choice. Automatic results are never counted as human decisions.
+    confirmed = [p.id for p in points if p.location_state == 'CONFIRMED' and p.current_decision_id in decisions
+                 and decisions[p.current_decision_id].action == 'CONFIRM']
+    automatic = [p.id for p in points if p.id not in confirmed and p.selected_lon is None
+                 and p.auto_state == 'NORMAL' and p.auto_input_hash is not None and p.auto_input_hash == hashes.get(p.id)]
+    unresolved = [p.id for p in points if p.id not in confirmed and p.id not in automatic]
     segments = conn.execute(select(version_segments).where(version_segments.c.version_id == v.id)).all()
     unchecked = [s.id for s in segments if s.check_state not in ('PASSED', 'CONFLICT')
                  or s.input_hash != inputs[s.id]['hash']]
@@ -67,8 +75,8 @@ def gate(conn, actor, v):
         processing_jobs.c.state.in_(('QUEUED', 'RUNNING')))).scalar()
     blocking = conn.execute(select(conflicts.c.id, conflicts.c.kind).where(
         conflicts.c.version_id == v.id, conflicts.c.state == 'OPEN', conflicts.c.blocking.is_(True))).all()
-    items = [dict(code='points_confirmed', ok=not unconfirmed and bool(points), count=len(unconfirmed),
-                  total=len(points)),
+    items = [dict(code='points_resolved', ok=not unresolved and bool(points), count=len(unresolved),
+                  total=len(points), automatic=len(automatic), confirmed=len(confirmed)),
              dict(code='segments_checked', ok=not unchecked and not failed_inputs and not running,
                   count=len(unchecked), running=running, total=len(segments)),
              dict(code='no_blocking_issues', ok=not blocking, count=len(blocking),
@@ -77,6 +85,12 @@ def gate(conn, actor, v):
     _, unclear = effective_dates(conn, v)
     # A date whose meaning is not confirmed must not let the version start now (PRD 7.5).
     items.append(dict(code='effective_date_confirmed', ok=not unclear, count=len(unclear)))
+    # Listed truthfully; not something a user can settle with text, and not a blocker.
+    pending = conn.execute(select(conflicts.c.detail_json).where(
+        conflicts.c.version_id == v.id, conflicts.c.kind == 'CHECK_NOT_IMPLEMENTED',
+        conflicts.c.state == 'OPEN')).first()
+    items.append(dict(code='not_yet_verified', ok=True, info=True, count=0,
+                      checks=json.loads(pending.detail_json).get('items', []) if pending else []))
     return items
 
 
@@ -89,7 +103,8 @@ def approval_status(engine, actor_login, version_id):
                    lifecycle_state=v.lifecycle_state, effective_from=v.effective_from,
                    active_version_id=_active(conn, v.trip_id), base_version_id=v.base_version_id,
                    today=today.isoformat(), timezone=tz)
-        if v.content_state == 'DRAFT' and v.created_by == actor:
+        out['archived_at'] = v.archived_at
+        if v.content_state == 'DRAFT' and v.created_by == actor and v.archived_at is None:
             out['required_effective_from'] = effective_dates(conn, v)[0]
             out['items'] = gate(conn, actor, v)
             out['ready'] = all(i['ok'] for i in out['items'])
@@ -111,7 +126,8 @@ def _content_hash(conn, v, snapshot, effective_from):
                                            .order_by(version_steps.c.step_seq))]
     points = [list(r) for r in conn.execute(select(version_points.c.step_seq, version_points.c.point_role,
                                                    version_points.c.selected_lon, version_points.c.selected_lat,
-                                                   version_points.c.current_decision_id)
+                                                   version_points.c.current_decision_id, version_points.c.auto_lon,
+                                                   version_points.c.auto_lat, version_points.c.auto_rule)
                                             .where(version_points.c.version_id == v.id)
                                             .order_by(version_points.c.step_seq))]
     segments = [list(r) for r in conn.execute(select(version_segments.c.step_from, version_segments.c.input_hash,
@@ -120,6 +136,15 @@ def _content_hash(conn, v, snapshot, effective_from):
                                               .order_by(version_segments.c.step_from))]
     return canonical_hash(dict(format=v.format_version, header=json.loads(v.header_json), stops=stops, moves=moves,
                                points=points, segments=segments, vehicle=snapshot, effective_from=effective_from))
+
+
+def _lon(p):
+    """Navigation position: the confirmed choice, else the automatic normal result the gate accepted."""
+    return p.selected_lon if p.location_state == 'CONFIRMED' else p.auto_lon
+
+
+def _lat(p):
+    return p.selected_lat if p.location_state == 'CONFIRMED' else p.auto_lat
 
 
 def _compile(conn, v):
@@ -138,8 +163,8 @@ def _compile(conn, v):
         conn.execute(nav_ready_segments.insert().values(
             id=new_id(), version_id=v.id, seq=seq, from_point_id=a.id, to_point_id=b.id,
             source_move_id=first.id if first else None, maneuver_action=first.action if first else None,
-            heading_dir=first.direction if first else None, from_lon=a.selected_lon, from_lat=a.selected_lat,
-            to_lon=b.selected_lon, to_lat=b.selected_lat, geometry_json=s.geometry_json))
+            heading_dir=first.direction if first else None, from_lon=_lon(a), from_lat=_lat(a),
+            to_lon=_lon(b), to_lat=_lat(b), geometry_json=s.geometry_json))
     return len(segments)
 
 
@@ -170,6 +195,8 @@ def approve(engine, actor_login, version_id, expected_revision, idem_key, body, 
         v = _readable(conn, actor, version_id)
         if v.content_state != 'DRAFT' or v.created_by != actor:
             raise StoreError('version_frozen', 409)
+        if v.archived_at is not None:
+            raise StoreError('version_archived', 409)
         if v.draft_revision != expected_revision:
             raise StoreError('revision_conflict', 412, draft_revision=v.draft_revision)
         active = _active(conn, v.trip_id)
@@ -267,13 +294,16 @@ def create_revision(engine, cipher, actor_login, version_id, idem_key):
             raise StoreError('not_frozen', 409)
         existing = conn.execute(select(trip_versions.c.id, trip_versions.c.draft_revision).where(
             trip_versions.c.base_version_id == src.id, trip_versions.c.created_by == actor,
-            trip_versions.c.content_state == 'DRAFT').order_by(trip_versions.c.created_at.desc())).first()
+            trip_versions.c.content_state == 'DRAFT', trip_versions.c.archived_at.is_(None))
+            .order_by(trip_versions.c.created_at.desc())).first()
         if existing:
             receipt = dict(version_id=existing.id, outcome='RESTORED', draft_revision=existing.draft_revision,
                            base_version_id=src.id)
         else:
             receipt = dict(version_id=_copy(conn, cipher, actor, src), outcome='CREATED', draft_revision=1,
                            base_version_id=src.id)
+            from .review import queue_recheck
+            queue_recheck(conn, actor, receipt['version_id'], 1, 'revision_created')
             _audit(conn, actor, 'REVISION_DRAFT_CREATED', 'trip_version', receipt['version_id'],
                    receipt['version_id'], idem_key, base=src.id)
         _remember(conn, actor, 'revision', version_id, idem_key, req, receipt)
@@ -314,12 +344,26 @@ def _copy(conn, cipher, actor, src):
             id=points[p.id], version_id=vid, point_role=p.point_role, stop_id=stops.get(p.stop_id),
             move_id=moves.get(p.move_id), step_seq=p.step_seq, display_label=p.display_label,
             location_state='UNLOCATED', updated_at=now))
-        plan = 0
+        plan, copied = 0, []
         for c in conn.execute(select(point_candidates).where(point_candidates.c.point_id == p.id)):
             conn.execute(point_candidates.insert().values(dict(
                 c._mapping, id=new_id(), version_id=vid, point_id=points[p.id], input_revision=1, created_at=now)))
             plan += 0 if c.reference_only else 1
-        if p.selected_lon is not None:
+            if not c.reference_only:
+                copied.append([c.lon, c.lat])
+        if p.location_state == 'CONFIRMED' and p.selected_lon is not None:
+            # Confirmed in the approved version: carried as the only plan, so the stop stays normal and
+            # settled here. Never written as a new confirmation; the person opens it to change it.
+            conn.execute(point_candidates.insert().values(
+                id=new_id(), version_id=vid, point_id=points[p.id], lon=p.selected_lon, lat=p.selected_lat,
+                source_type='INHERITED', label=f'v{src.version_no}', source_step_seq=p.step_seq,
+                evidence_json=json.dumps(dict(origin=CARRIED, base_version_id=src.id, base_point_id=p.id)),
+                inherited_decision_id=p.current_decision_id, input_revision=1, created_at=now))
+            conn.execute(version_points.update().where(version_points.c.id == points[p.id]).values(
+                location_state='HAS_CANDIDATES'))
+            continue
+        # A chosen position that is one of the copied candidates adds no second choice.
+        if p.selected_lon is not None and not any(meters([p.selected_lon, p.selected_lat], c) < 1 for c in copied):
             # The earlier confirmation is a sourced candidate here, never a confirmation.
             conn.execute(point_candidates.insert().values(
                 id=new_id(), version_id=vid, point_id=points[p.id], lon=p.selected_lon, lat=p.selected_lat,
@@ -333,15 +377,35 @@ def _copy(conn, cipher, actor, src):
             _conflict(conn, vid, 'POINT', points[p.id], 'MULTI_CANDIDATE', candidates=plan)
         elif not plan:
             _conflict(conn, vid, 'POINT', points[p.id], 'UNLOCATED', reason='inherited_without_position')
+    # Route checks and how their items were settled come along: a segment whose inputs are unchanged keeps
+    # its result, so nothing a person already handled is listed again. Changed inputs are checked afresh.
+    from .recheck import segment_inputs
+    src_hash = {sid: inp['hash'] for sid, inp in segment_inputs(conn, src).items()}
+    segments = {}
     for s in conn.execute(select(version_segments).where(version_segments.c.version_id == src.id)):
+        segments[s.id] = new_id()
+        current = s.check_state in ('PASSED', 'CONFLICT') and s.input_hash == src_hash.get(s.id)
         conn.execute(version_segments.insert().values(
-            id=new_id(), version_id=vid, from_point_id=points[s.from_point_id], to_point_id=points[s.to_point_id],
-            step_from=s.step_from, step_to=s.step_to, edges_json=s.edges_json, geometry_json=s.geometry_json,
-            check_state='NOT_CHECKED'))
+            id=segments[s.id], version_id=vid, from_point_id=points[s.from_point_id],
+            to_point_id=points[s.to_point_id], step_from=s.step_from, step_to=s.step_to, edges_json=s.edges_json,
+            geometry_json=s.geometry_json, check_state=s.check_state if current else 'NOT_CHECKED',
+            input_revision=1, network_version=s.network_version, profile_version=s.profile_version,
+            algorithm_version=s.algorithm_version, checked_at=s.checked_at if current else None))
+    new_hash = segment_inputs(conn, conn.execute(select(trip_versions).where(trip_versions.c.id == vid)).first())
+    for old, new in segments.items():
+        conn.execute(version_segments.update().where(version_segments.c.id == new,
+                                                     version_segments.c.check_state != 'NOT_CHECKED')
+                     .values(input_hash=new_hash[new]['hash']))
+    ids = {'POINT': points, 'SEGMENT': segments, 'VERSION': {src.id: vid}}
     for c in conn.execute(select(conflicts).where(conflicts.c.version_id == src.id,
-                                                  conflicts.c.object_type == 'VERSION',
-                                                  conflicts.c.kind == 'SOURCE_MISMATCH')):
-        _conflict(conn, vid, 'VERSION', vid, 'SOURCE_MISMATCH', **json.loads(c.detail_json or '{}'))
+                                                  conflicts.c.state.in_(('OPEN', 'ACCEPTED_WITH_BASIS')))):
+        target = ids.get(c.object_type, {}).get(c.object_id)
+        if target is None:
+            continue
+        if c.object_type == 'POINT' and c.kind in ('MULTI_CANDIDATE', 'UNLOCATED'):
+            continue  # restated from the copied candidates
+        conn.execute(conflicts.insert().values(dict(c._mapping, id=new_id(), version_id=vid, object_id=target,
+                                                    input_revision=1, created_at=now)))
     students = {}
     for s in conn.execute(select(version_students).where(version_students.c.version_id == src.id)):
         students[s.id] = new_id()
@@ -357,4 +421,9 @@ def _copy(conn, cipher, actor, src):
         conn.execute(version_student_notes.insert().values(dict(n._mapping, id=nid, version_id=vid,
                                                                 student_id=students[n.student_id], enc_note=blob,
                                                                 key_version=kv)))
+    for n in conn.execute(select(version_run_notes).where(version_run_notes.c.version_id == src.id)):
+        nid = new_id()
+        blob, kv = cipher.reencrypt(n.enc_note, cipher.context('version_run_notes', 'enc_note', n.id, src.id),
+                                    cipher.context('version_run_notes', 'enc_note', nid, vid))
+        conn.execute(version_run_notes.insert().values(id=nid, version_id=vid, enc_note=blob, key_version=kv))
     return vid

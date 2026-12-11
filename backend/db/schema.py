@@ -1,4 +1,4 @@
-"""First-release persistence schema (docs/PERSISTENCE-PLAN.md, 32 tables).
+"""First-release persistence schema (docs/PERSISTENCE-PLAN.md, 32 tables; 0003 adds location_library, 0004 parser_configs and version_run_notes, 0005 draft archive columns).
 
 Written with SQLAlchemy Core only so the same metadata can later target
 PostgreSQL. Identifiers are application generated UUIDv7 text, timestamps are
@@ -240,6 +240,8 @@ trip_versions = Table(
     fk('approved_by', 'users.id', nullable=True), ts('approved_at', nullable=True),
     fk('activated_by', 'users.id', nullable=True), ts('activated_at', nullable=True),
     Column('retention_expire_at', Text),
+    # A draft replaced by a newer upload of the same trip leaves review: kept as history, never edited again.
+    ts('archived_at', nullable=True), Column('replaced_by_version_id', Text),
     UniqueConstraint('trip_id', 'version_no'),
     enum_check('content_state', CONTENT_STATES), enum_check('lifecycle_state', LIFECYCLE_STATES),
     enum_check('body_group_confirmed', BODY_GROUPS),
@@ -324,6 +326,10 @@ version_points = Table(
     Column('location_state', Text, nullable=False, server_default='UNLOCATED'),
     fk('current_decision_id', 'point_decisions.id', nullable=True),
     Column('road_binding_json', Text), ts('updated_at'),
+    # Automatic check result (migration 0002): never a user decision.
+    Column('auto_state', Text), Column('auto_lon', Float), Column('auto_lat', Float),
+    Column('auto_detail_json', Text), Column('auto_rule', Text), Column('auto_input_hash', Text),
+    ts('auto_checked_at', nullable=True),
     enum_check('point_role', POINT_ROLES), enum_check('location_state', LOCATION_STATES),
     coord_pair('selected_lon', 'selected_lat', 'selected_coords'),
     CheckConstraint("location_state <> 'CONFIRMED' OR (selected_lon IS NOT NULL AND current_decision_id IS NOT NULL)",
@@ -457,5 +463,76 @@ audit_log = Table(
     nonblank('action'))
 Index('ix_audit_log_object', audit_log.c.object_type, audit_log.c.object_id)
 
-TABLE_COUNT = 32
+# --- Shared library of confirmed positions (migration 0003, PRD 8.1) -------------
+# Plain text, no student data. A hit is offered as a candidate; a person confirms it.
+location_library = Table(
+    'location_library', metadata, pk(),
+    fk('authority_id', 'transport_authorities.id'),
+    Column('kind', Text, nullable=False), Column('match_key', Text, nullable=False),
+    Column('name_raw', Text, nullable=False), Column('role', Text, nullable=False),
+    Column('lon', Float, nullable=False), Column('lat', Float, nullable=False), Column('approach_dir', Text),
+    fk('source_version_id', 'trip_versions.id', ondelete='CASCADE'),
+    fk('source_point_id', 'version_points.id', ondelete='CASCADE'),
+    fk('decision_id', 'point_decisions.id', ondelete='CASCADE'),
+    fk('confirmed_by', 'users.id'), ts('confirmed_at'), Column('rule_version', Text, nullable=False),
+    ts('created_at'), ts('retired_at', nullable=True),
+    enum_check('kind', ('ADDRESS', 'INTERSECTION', 'SCHOOL', 'NAME')),
+    coord_pair('lon', 'lat', 'coords'))
+Index('ix_location_library_key', location_library.c.authority_id, location_library.c.match_key)
+
+# docs/PARSER-PLUGINS.md 2.6: versions of declarative format configs. At most one ENABLED
+# version per format; it replaces the built-in config of the same format_id. Reviewer and
+# enabler are recorded separately so a two-person rule can be added later; one person may
+# do both for now (owner's decision 2026-12-10). Configs hold patterns only, no student data.
+parser_configs = Table(
+    'parser_configs', metadata, pk(),
+    Column('format_id', Text, nullable=False), Column('version', Integer, nullable=False),
+    Column('yaml_text', Text, nullable=False), Column('sha256', Text, nullable=False),
+    Column('state', Text, nullable=False),
+    fk('created_by', 'users.id'), ts('created_at'),
+    fk('reviewed_by', 'users.id', nullable=True), ts('reviewed_at', nullable=True),
+    fk('enabled_by', 'users.id', nullable=True), ts('enabled_at', nullable=True),
+    ts('retired_at', nullable=True), Column('validation_json', Text),
+    UniqueConstraint('format_id', 'version'),
+    enum_check('state', ('DRAFT', 'TESTED', 'ENABLED', 'RETIRED')),
+    CheckConstraint("state <> 'ENABLED' OR (enabled_by IS NOT NULL AND enabled_at IS NOT NULL)", name='enabled_recorded'))
+Index('ux_parser_configs_enabled', parser_configs.c.format_id, unique=True,
+      sqlite_where=text("state = 'ENABLED'"), postgresql_where=text("state = 'ENABLED'"))
+
+# Run-level comments in the route book (for example BusPlanner "Comment 1"). Free text that may
+# name a student or a medical need, so it is stored encrypted like student notes (PRD 11) and
+# reaches the browser only as a count until display is authorised.
+version_run_notes = Table(
+    'version_run_notes', metadata, pk(),
+    fk('version_id', 'trip_versions.id', ondelete='CASCADE'),
+    Column('enc_note', LargeBinary, nullable=False), Column('key_version', Integer, nullable=False),
+    UniqueConstraint('version_id'))
+
+# --- Sign-in (ARCHITECTURE 8.4) ------------------------------------------------
+# A provider identity (provider + its stable subject) maps to one user. E-mail and name are
+# contact/display details only, never used to find or merge an account.
+user_identities = Table(
+    'user_identities', metadata, pk(),
+    fk('user_id', 'users.id'), Column('provider', Text, nullable=False), Column('subject', Text, nullable=False),
+    Column('email', Text), Column('display_name', Text), ts('created_at'), ts('last_login_at'),
+    UniqueConstraint('provider', 'subject'), nonblank('subject'), enum_check('provider', ('google',)))
+
+# One sign-in attempt or one pending registration: short lived, used once, bound to the browser
+# that started it (only hashes of the state, browser and registration tokens are stored).
+oidc_login_states = Table(
+    'oidc_login_states', metadata, pk(),
+    Column('purpose', Text, nullable=False), Column('provider', Text, nullable=False),
+    Column('state_hash', Text, nullable=False, unique=True), Column('browser_hash', Text, nullable=False),
+    Column('nonce', Text), Column('code_verifier', Text),
+    Column('subject', Text), Column('email', Text), Column('display_name', Text),
+    ts('created_at'), ts('expires_at'), ts('consumed_at', nullable=True),
+    enum_check('purpose', ('LOGIN', 'REGISTER')))
+
+user_sessions = Table(
+    'user_sessions', metadata, pk(),
+    Column('token_hash', Text, nullable=False, unique=True), fk('user_id', 'users.id'),
+    Column('method', Text, nullable=False), ts('created_at'), ts('expires_at'), ts('revoked_at', nullable=True),
+    enum_check('method', ('google', 'password')))
+
+TABLE_COUNT = 38
 assert len(metadata.tables) == TABLE_COUNT, sorted(metadata.tables)

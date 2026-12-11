@@ -51,6 +51,39 @@ class RunPersistenceTest(StorageCase, unittest.TestCase):
         with self.engine.connect() as conn:
             return conn.execute(select(func.count()).select_from(table).where(*where)).scalar()
 
+    def compare(self, job, index=0, token=None):
+        return self.client.post(f"/api/jobs/{job['job_id']}/runs/{index}/compare",
+                                json={'body_group': 'MINIBUS', 'wheelchair_accessible': True},
+                                headers={'X-Job-Token': token or job['job_token'],
+                                         'Idempotency-Key': 'compare-' + str(index)})
+
+    def test_compare_new_runs_does_not_save_content_and_save_still_works(self):
+        job, _ = self.upload()
+        for index in (0, 1):
+            result = self.compare(job, index)
+            self.assertEqual(result.status_code, 200, result.get_json())
+            self.assertEqual(result.get_json()['outcome'], 'NEW')
+        self.assertEqual(self.count(trip_versions), 0)
+        self.assertEqual(self.count(version_points), 0)
+        self.assertEqual(self.count(version_students), 0)
+        self.assertEqual(self.save(job, 0, 'save-after-compare').get_json()['outcome'], 'CREATED')
+        self.assertEqual(self.count(trip_versions), 1)
+
+    def test_compare_identical_upload_returns_existing_version_without_creating_one(self):
+        first, _ = self.upload()
+        saved = self.save(first, 0, 'first-save').get_json()
+        second, _ = self.upload()
+        result = self.compare(second).get_json()
+        self.assertEqual(result['version_id'], saved['version_id'])
+        self.assertEqual(result['outcome'], 'RESTORED')
+        self.assertEqual(self.count(trip_versions), 1)
+
+    def test_compare_invalid_token_does_not_register_or_save_a_run(self):
+        job, _ = self.upload()
+        self.assertEqual(self.compare(job, token='wrong').status_code, 410)
+        self.assertEqual(self.count(source_files), 0)
+        self.assertEqual(self.count(trip_versions), 0)
+
     def test_each_run_saves_separately_and_retry_returns_the_same_receipt(self):
         job, result = self.upload()
         self.assertEqual(len(result['runs']), 2)  # not four: any number of Runs
@@ -100,8 +133,14 @@ class RunPersistenceTest(StorageCase, unittest.TestCase):
         self.assertEqual(restarted.post('/api/jobs/unknown/runs/0/save', json={'body_group': 'MINIBUS',
                                         'wheelchair_accessible': None}, headers={'Idempotency-Key': 'x'}).status_code, 410)
 
-    def test_version_view_has_no_students_and_stop_endpoint_decrypts_one_stop(self):
-        job, _ = self.upload()
+    def test_no_student_name_reaches_the_browser_only_counts(self):
+        job, preview = self.upload()
+        preview_text = json.dumps(preview)
+        self.assertNotIn('Example, Fictional', preview_text)        # upload preview: counts only
+        self.assertNotIn('SYNTHETIC SAMPLE ONLY', preview_text)
+        counted = [s['student_summary'] for r in preview['runs'] for s in r['stops'] if s['student_summary']['total']]
+        self.assertTrue(counted)
+        self.assertTrue(all(c == dict(total=1, met_at_bus=dict(JK=1, SK=0, OTHER=0)) for c in counted))
         version = self.save(job, 0, 'k').get_json()['version_id']
         view = self.client.get(f'/api/versions/{version}').get_json()
         text = json.dumps(view)
@@ -112,10 +151,15 @@ class RunPersistenceTest(StorageCase, unittest.TestCase):
         self.assertTrue(all(s['location_state'] != 'CONFIRMED' for s in stops))
         self.assertEqual([s['step_seq'] for s in view['run']['steps']], list(range(1, len(view['run']['steps']) + 1)))
         with_students = next(s for s in stops if s['student_count'])
+        self.assertEqual(with_students['student_summary'], dict(total=1, met_at_bus=dict(JK=1, SK=0, OTHER=0)))
         body = self.client.get(f"/api/versions/{version}/stops/{with_students['stop_id']}/students")
         self.assertEqual(body.headers['Cache-Control'], 'no-store')
-        self.assertEqual(body.get_json()['students'][0]['name'], 'Example, Fictional')
-        self.assertEqual(body.get_json()['students'][0]['notes'], ['SYNTHETIC SAMPLE ONLY'])
+        self.assertEqual(body.get_json(), dict(summary=dict(total=1, met_at_bus=dict(JK=1, SK=0, OTHER=0))))
+        self.assertNotIn('Fictional', body.get_data(as_text=True))
+        # Stored in full and encrypted, for when display is authorised; the met-at-bus mark is kept.
+        with self.engine.connect() as conn:
+            row = conn.execute(select(version_students.c.grade, version_students.c.curbside)).first()
+        self.assertEqual((row.grade, row.curbside), ('JK', True))
 
     def test_other_users_cannot_read_or_change_a_draft(self):
         job, _ = self.upload()
