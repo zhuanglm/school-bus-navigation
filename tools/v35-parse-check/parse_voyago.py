@@ -14,17 +14,22 @@ DIRS = {'N','S','E','W','NE','NW','SE','SW'}
 MED_KW = re.compile(r'ASTHMA|INHALER|EPI ?PEN|ALLERG|ANAPHYL|SEIZURE|EPILEP|DIABET|INSULIN|MEDICAL|MEDICATION|HEART', re.I)
 DATE_KW = re.compile(r'EFFECTIVE|\bTILL\b|\bUNTIL\b|\bSTARTING\b|\bAS OF\b|\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*\b|\b\d{1,2}(ST|ND|RD|TH)\b', re.I)
 
+GLUED = ('Start', 'Continue', 'Left', 'Right', 'Straight', 'Slight', 'Sharp', 'U-Turn', 'End', 'Exit')
+
 def lines_of(page):
     words = []
     for w in page.extract_words(extra_attrs=['fontname']):
         b = COL['action'][1]
         if (w['x0'] < b < w['x1'] and
-                w['text'].startswith(('Start', 'Continue', 'Left', 'Right', 'Straight',
-                                       'Slight', 'Sharp', 'U-Turn', 'End'))):
+                w['text'].startswith(GLUED)):
             # Only split action-like words, not header times crossing this x.
-            ch = [c for c in page.chars if abs(c['top']-w['top'])<2 and w['x0']-0.5 <= c['x0'] < w['x1']]
+            ch = [c for c in page.chars if abs(c['top']-w['top'])<2 and w['x0']-0.5 <= c['x0'] < w['x1'] and c['text'].strip()]
             ch.sort(key=lambda c:c['x0'])
             left = [c for c in ch if c['x0'] < b]; right = [c for c in ch if c['x0'] >= b]
+            # Split after the action word when an upper-case road name follows ("ExitKANATA" -> Exit | KANATA).
+            prefix = max((p for p in GLUED if w['text'].startswith(p)), key=len)
+            if ''.join(c['text'] for c in ch) == w['text'] and w['text'][len(prefix):len(prefix)+1].isupper():
+                left, right = ch[:len(prefix)], ch[len(prefix):]
             if left and right:
                 for part in (left, right):
                     words.append(dict(w, text=''.join(c['text'] for c in part), x0=part[0]['x0'], x1=part[-1]['x1'], split_boundary=True))

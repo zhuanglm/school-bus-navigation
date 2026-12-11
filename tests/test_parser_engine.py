@@ -114,6 +114,33 @@ def wide_note_pdf():
     return stream.getvalue()
 
 
+def roundabout_pdf():
+    """Fictional roundabout steps; the exit word is glued to the road name across the column line."""
+    stream = BytesIO()
+    c = Canvas(stream, pagesize=(612, 792), invariant=1)
+    y = [760]
+
+    def row(*cells, bold=False):
+        for x, value in cells:
+            c.setFont('Helvetica-Bold' if bold else 'Helvetica', 9)
+            c.drawString(x, y[0], value)
+        y[0] -= 15
+
+    for value in ['Route Directions', 'Route: V00', 'Run: SYN.004 Description: AM DEMO Frequency: MTWRF',
+                  'Riders: 0 Stops: 1 Start Time: 7:00 AM End Time: 7:05 AM (5 min) Distance: 1 km',
+                  'Time Action Description (Load)(Crossing) Dir Distance']:
+        row((10, value))
+    row((10, '7:00 AM'), (85, 'Start'), (146, 'EXAMPLE RD'), (370, 'S'), (490, '0m'))
+    row((85, 'Enter'), (146, 'EXAMPLE RD CIR'), (370, 'NW'), (490, '60 m'))
+    row((85, 'Roundabout'))
+    row((85, 'Second'), (126.1, 'ExitSAMPLE'), (190, 'AVE'), (370, 'SW'), (490, '700 m'))
+    row((85, 'Third'), (113, 'Exit'), (146, 'OTHER DR'), (370, 'SE'), (490, '240 m'))
+    row((10, '7:05 AM'), (85, 'Stop 1'), (146, 'DEMO SCHOOL ACC (0)'), (490, '0m'), bold=True)
+    row((10, 'Generated: 2026-12-04 7:00 AM 1 of 1'))
+    c.save()
+    return stream.getvalue()
+
+
 class Pdf:
     def __init__(self, data):
         self.data = data
@@ -176,6 +203,12 @@ class GoldenTest(unittest.TestCase):
         moves = [(m['action'], m['road']) for m in run['steps'] if m['kind'] == 'move']
         self.assertEqual(moves, [('Start', 'EXAMPLE RD'), ('Continue', 'EXAMPLE RD'), ('Right', 'SAMPLE CRES')])
         self.assertEqual(run['issues'], [])
+
+    def test_a_roundabout_exit_glued_to_its_road_is_split_after_the_exit_word(self):
+        doc = self.assertSameAsDevelopmentParser(roundabout_pdf())
+        moves = [(m['action'], m['road']) for m in doc['runs'][0]['steps'] if m['kind'] == 'move']
+        self.assertEqual(moves, [('Start', 'EXAMPLE RD'), ('Enter Roundabout', 'EXAMPLE RD CIR'),
+                                 ('Second Exit', 'SAMPLE AVE'), ('Third Exit', 'OTHER DR')])
 
 class BusPlannerTest(unittest.TestCase):
     def test_synthetic_browser_print_parses_and_passes_every_check(self):

@@ -742,6 +742,55 @@ def _point_review(p, v, current_hash):
                 checked_at=p.auto_checked_at)
 
 
+_REASON_PATTERNS = (
+    (r'unresolved parser issues: (\d+)', 'parser_issues', ('count',)),
+    (r'stop seq not contiguous: (.*)', 'stop_seq', ('seqs',)),
+    (r'header Stops (\d+) != parsed (\d+)', 'header_stops', ('header', 'parsed')),
+    (r'school stop #(\d+) load (\S+) != Riders (\d+)', 'school_load', ('stop', 'load', 'riders')),
+    (r'sum home-stop loads (\d+) != Riders (\d+)', 'home_loads', ('sum', 'riders')),
+    (r'student rows (\d+) != Riders (\d+)', 'student_rows', ('rows', 'riders')),
+    (r'stop #(\d+) load (\S+) != (\d+) student rows', 'stop_load', ('stop', 'load', 'rows')),
+    (r'sum segment dist (\S+) km vs header (\S+) km', 'distance_sum', ('sum_km', 'header_km')),
+    (r'times not monotonic', 'times_order', ()),
+    (r'first time != header start', 'first_time', ()),
+    (r'last time != header end', 'last_time', ()),
+    (r'step (\d+): unknown action', 'unknown_action', ('step',)),
+    (r'step (\d+): bad dir', 'bad_dir', ('step',)),
+    (r'step (\d+): bad distance', 'bad_distance', ('step',)),
+    (r'step (\d+): Continue on a different road than previous step', 'continue_road', ('step',)),
+)
+
+
+def source_reasons(head, steps):
+    """Each route-book inconsistency the parse check found, with the values a person needs to see it.
+
+    The check stores fixed-form messages (counts, numbers and step numbers only). Values shown here come
+    from the Run header and the route-book steps (times, action, direction, distance, road): never student data.
+    """
+    issues = (head.get('checks') or {}).get('issues') or []
+    by_seq = {st['step_seq']: st for st in steps}
+    times = [st['time'] for st in steps if st.get('time')]
+    out = []
+    for text in issues:
+        for pattern, code, names in _REASON_PATTERNS:
+            m = re.fullmatch(pattern, text)
+            if not m:
+                continue
+            item = dict(code=code, **dict(zip(names, m.groups())))
+            if code == 'first_time':
+                item.update(header=head.get('h_start'), row=times[0] if times else None)
+            elif code == 'last_time':
+                item.update(header=head.get('h_end'), row=times[-1] if times else None)
+            elif 'step' in item:
+                st = by_seq.get(int(item['step'])) or {}
+                item.update({k: st.get(k) for k in ('time', 'action', 'road', 'dir', 'dist')})
+            out.append(item)
+            break
+        else:
+            out.append(dict(code='other', text=text))
+    return out
+
+
 def version_view(engine, actor_login, version_id):
     """Route data for the map in the preview's run shape. Never student data."""
     with engine.connect() as conn:
@@ -833,6 +882,8 @@ def version_view(engine, actor_login, version_id):
         for c in conn.execute(select(conflicts).where(conflicts.c.version_id == v.id,
                                                       conflicts.c.state != 'SUPERSEDED')):
             detail = json.loads(c.detail_json or '{}')
+            if c.kind == 'SOURCE_MISMATCH' and c.object_type == 'VERSION':
+                detail['reasons'] = source_reasons(head, out_steps)
             issues.append(dict(id=c.id, kind=c.kind, object_type=c.object_type, object_id=c.object_id,
                                blocking=c.blocking, state=c.state, detail=detail, basis=c.basis,
                                acceptable=c.kind in ACCEPTABLE_KINDS and detail.get('acceptable') is not False))

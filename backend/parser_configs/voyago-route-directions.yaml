@@ -19,7 +19,7 @@ page:
     dist:   [470, 600]
   split_glued:                     # text overflowing into the next column ("LeftCARP")
     boundary: action
-    prefixes: [Start, Continue, Left, Right, Straight, Slight, Sharp, U-Turn, End]
+    prefixes: [Start, Continue, Left, Right, Straight, Slight, Sharp, U-Turn, End, Exit]   # "Second ExitKANATA"
 
 lines:                             # whole-line rules, first match wins
   - {startswith: "Route Directions", do: skip}
