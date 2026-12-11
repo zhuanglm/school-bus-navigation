@@ -37,3 +37,15 @@ API 前缀 `/school-nav/api/`：`GET health`、`POST uploads`、`GET jobs/<id>`�
 
 
 学校接近段逐段定位失败时，可进一步核对完整接近路线的道路顺序、DIR、显式转向和累计距离，在真实非停车场通道上按路书距离生成待审核候选；逐段距离差异不会消失，地图上方及站点弹窗均展示，不能据此自动批准。没有充分依据仍保持待处理。详见 UC-002 的学校接近路线章节。
+
+
+2026-12-07 上传首页：正式页面取消示例下载，真实模式 `/api/demo.pdf` 返回 404。上传必填平台配置的 `authority`／`operator` 和 `vehicle_body_group`（BIG_YELLOW／MINIBUS／MINIVAN／UNKNOWN），`wheelchair_accessible` 为 true／false／unknown 的表单字符串；`GET /api/context` 返回当前可选组织。默认 OSTA／Voyago，`ORG_CONTEXT` 可由平台配置覆盖。解析后核对 PDF 运营方，每个 Run 继承上传车型默认值；在预览内修改 Run 车型尚不持久保存，也不重算路线。组织加载失败可重试，过期会话返回登录；原有 API 客户端上传时同样需要这些表单字段。
+
+
+2026-12-07 存储地基：新增 SQLite 数据库、Alembic 迁移、字段加密与备份框架，见 [deploy/PERSISTENCE.md](../deploy/PERSISTENCE.md)。设置 `SCHOOL_NAV_DATABASE_URL` 后应用启动时检查运行库、schema 和密钥，`/api/health` 增加 `storage` 状态；未设置时行为与此前相同。测试：`python -m pytest -q tests`（备份测试需要 `age`，浏览器流程测试需要 Node 和 Playwright）。
+
+2026-12-07 按 Run 保存：上传结果每个 Run 可单独保存为服务器草稿；`/school-nav/upload/library` 列出有权访问的 Run（无学生资料），`version?id=` 打开已保存版本。接口：`POST jobs/<id>/runs/<n>/save`（`X-Job-Token`、`Idempotency-Key`）、`GET library`、`GET versions/<id>`、`GET versions/<id>/stops/<stop>/students`（按站解密，`no-store`）、`PUT versions/<id>/vehicle`（`If-Match`、`Idempotency-Key`）。未配置数据库时这些接口返回 503 `storage_disabled`。
+
+2026-12-07 逐点确认：`PATCH versions/<id>/points/<point>`（`If-Match`、`Idempotency-Key`；`action` 为 `SAVE_SELECTION`／`CONFIRM`／`REOPEN`，`candidate_id` 或 `manual_position` 二选一，`basis.text`，可选 `role`）、`POST versions/<id>/conflicts/<conflict>/accept`、`POST versions/<id>/recheck`、`GET versions/<id>/checks`。重检由 `python -m backend.manage recheck-worker` 处理（需要 `MAP_DATA_DIR`），开发时可用 `recheck-once`。服务器验证可用 `import-runs <json>` 从结构化解析结果存草稿，不需要 PDF。
+
+2026-12-07 批准与生效：`GET versions/<id>/approval`（闸门清单）、`POST versions/<id>/approve`（`If-Match`、`Idempotency-Key`、`effective_from`、`expected_active_version_id`）、`POST versions/<id>/activate`（未来版本到日期后人工启用）、`POST versions/<id>/revisions`（从冻结版本建立本人修订草稿）。

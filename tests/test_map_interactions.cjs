@@ -19,8 +19,8 @@ class Element {
 }
 const context={window:{},document:{createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag)},requestAnimationFrame:fn=>frames.push(fn),ResizeObserver:class {constructor(callback){this.callback=callback;observers.push(this);}observe(){}disconnect(){}}};
 vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../backend/web/map.js'),'utf8'),context);
-const student={name:'Example Student',school:'TEST',grade:'JK',flags:['met_at_bus'],notes:[]};
-const run={stops:[{seq:1,name:'Example Road AT Demo Road',time:'07:00',load:1,students:[student],map:{coordinates:[-76,45]}},{seq:2,name:'Example Road AT Test Road',time:'07:05',load:0,students:[],map:{coordinates:[-75.99,45.01]}}],map:{located_stops:2,total_stops:2,context:[],segments:[]}};
+const summary={total:1,met_at_bus:{JK:1,SK:0,OTHER:0}};  // the browser only ever gets counts
+const run={stops:[{seq:1,name:'Example Road AT Demo Road',time:'07:00',load:1,student_summary:summary,map:{coordinates:[-76,45]}},{seq:2,name:'Example Road AT Test Road',time:'07:05',load:0,students:[],map:{coordinates:[-75.99,45.01]}}],map:{located_stops:2,total_stops:2,context:[],segments:[]}};
 const section=context.window.routeMap(run,'zh');frames.forEach(fn=>fn());
 function descendants(root){return [root,...root.children.flatMap(descendants)];}
 const all=descendants(section),svg=all.find(n=>n.tag==='svg'),markers=all.filter(n=>n.attrs.class==='stop-marker'),controls=all.find(n=>n.className==='map-controls');
@@ -50,7 +50,7 @@ for(const size of [{width:375,height:400},{width:844,height:360}]){
  assert(Math.abs(after[0]-(before[0]-40*scale))<1e-8);assert(Math.abs(after[1]-(before[1]-20*scale))<1e-8);fixedMarkers();svg.onpointerup();
 }
 markers[0].onclick();const popup=all.find(n=>n.className==='map-popup');
-assert.equal(popup.hidden,false);assert(descendants(popup).some(n=>n.textContent==='Example Student'));
+assert.equal(popup.hidden,false);assert(descendants(popup).some(n=>/JK 1/.test(n.textContent||'')));
 console.log('PASS: wheel, buttons, reset, pan, portrait/landscape marker sizing and student popup');
 // Two fingers spread to zoom, then one remaining finger pans without a jump.
 viewport={width:375,height:440};controls.children[2].onclick();observers.forEach(o=>o.callback());
@@ -73,7 +73,7 @@ inferredNodes.find(n=>n.attrs.class==='stop-marker distance-inferred').onclick()
 const inferredPopup=inferredNodes.find(n=>n.className==='map-popup');
 assert(descendants(inferredPopup).some(n=>n.textContent==='按路书距离和走向推算 · 待人工确认'));
 assert(descendants(inferredPopup).some(n=>n.textContent==='Example Road · 404.14 m · SE'));
-console.log('PASS: inferred stop popup preserves student details and displays source distances/direction');
+console.log('PASS: inferred stop popup keeps the student counts and displays source distances/direction');
 
 run.stops[0].map.location_comparison={state:'positions_differ',reference_coordinates:[-76.001,45.001],route_book_coordinates:run.stops[0].map.coordinates,distance_m:143.6,policy:'route_book_is_plan_authority'};
 const comparison=context.window.routeMap(run,'zh'),comparisonNodes=descendants(comparison);
@@ -118,3 +118,53 @@ const schoolMarker=descendants(schoolEvidenceView).find(e=>e.attrs.class?.starts
 schoolMarker.onclick();
 assert(descendants(schoolEvidenceView).some(e=>String(e.textContent||'').includes('路书 90 m · 地图路网 124 m')));
 console.log('PASS: school candidate preserves marker and exposes per-road distance mismatches rather than hiding them behind a matching total');
+// PM run: the school is located from the next stop. Failed junctions are explained, never silently dropped.
+const has=(root,text)=>descendants(root).some(e=>String(e.textContent||'').includes(text));
+const noSchool={stops:[{seq:1,name:'Example School ACC',students:[],map:{status:'school_access_pending',reason:'school_stop_distance_needed',school_inference:{kind:'departure',reason:'no_candidate',candidates:[],attempts:[
+ {exit_coordinates:[-76,45],expected_m:2225,matched_m:2228,tolerance_m:49.5,reason:'entrance_only'},
+ {exit_coordinates:[-76.001,45],expected_m:2225,matched_m:2304,tolerance_m:49.5,reason:'distance_far'}]}}}],map:{located_stops:0,total_stops:1,context:[],segments:[]}};
+const noSchoolView=context.window.routeMap(noSchool,'zh');
+assert(has(noSchoolView,'学校位置没有推算出来'));
+assert(has(noSchoolView,'校内道路在这里是单向入口，校车不能从这里出校'));
+assert(has(noSchoolView,'地图 2304 米，路书 2225 米，相差 79 米（容差 ±49.5 米）'));
+const departure={stops:[{seq:1,name:'Example School ACC',students:[],map:{coordinates:[-76,45],status:'distance_inferred_candidate',distance_review_required:true,school_inference:{kind:'departure',reason:'outside_tolerance',attempts:[{exit_coordinates:[-76,45],expected_m:2225,matched_m:2304,tolerance_m:49.5,reason:'distance'}]},
+ school_departure:{expected_m:2225,matched_m:2304,deviation_m:79,outside_tolerance:true,per_road:[],distance_warnings:[]}}}],map:{located_stops:1,total_stops:1,context:[],segments:[]}};
+const departureView=context.window.routeMap(departure,'en');
+assert(has(departureView,'outside the tolerance; the school position is a review candidate only'));
+assert(descendants(departureView).some(e=>e.attrs.class?.startsWith('stop-marker')));
+console.log('PASS: school back-inference keeps a candidate outside the tolerance and lists why each junction was not used');
+const library={stops:[{seq:1,name:'Example School ACC',students:[],map:{coordinates:[-76,45],status:'fixed_position',source:'library',reason:'point_not_on_route_book_road',confirmed_at:'2026-12-01 10:00:00'}}],map:{located_stops:1,total_stops:1,context:[],segments:[]}};
+const libraryView=context.window.routeMap(library,'zh'),libraryMarker=descendants(libraryView).find(e=>e.attrs.class?.startsWith('stop-marker'));
+assert(libraryMarker);libraryMarker.onclick();
+assert(has(libraryView,'位置库中人工确认过的位置（候选）'));
+assert(has(libraryView,'这个位置不在本次路书写的道路上'));
+console.log('PASS: a library position in the upload preview stays visible as a candidate even when it does not fit the route book');
+// Street names appear as the map is zoomed in: a label shows once its road piece is long enough on screen.
+{
+ viewport={width:900,height:520};frames.length=0;
+ const labelled={stops:[{seq:1,name:'A',students:[],map:{coordinates:[-76,45]}},{seq:2,name:'B',students:[],map:{coordinates:[-75.9,45.05]}}],
+  map:{located_stops:2,total_stops:2,context:[],segments:[],labels:[{name:"Shirley's Brook Drive",coordinates:[-75.9995,45.0002],along:[[-76,45],[-75.999,45.0004]]}]}};
+ const view=context.window.routeMap(labelled,'zh');frames.forEach(fn=>fn());
+ const els=descendants(view),text=els.find(e=>e.attrs.class==='road-label'),plus=els.find(e=>e.className==='map-controls').children[0];
+ assert.equal(text.textContent,"Shirley's Brook Drive");
+ assert.equal(text.attrs.visibility,'hidden');                  // whole route: too short to read
+ for(let i=0;i<20;i++)plus.onclick();
+ assert.equal(text.attrs.visibility,'visible');                 // zoomed in: the name is shown along the road
+ assert(/rotate\(/.test(text.attrs.transform));
+ console.log('PASS: street names appear along their roads when zoomed in');
+}
+// The line legend lists only the line styles drawn on this map.
+{
+ frames.length=0;
+ const bridged={stops:[{seq:1,name:'A',students:[],map:{coordinates:[-76,45]}},{seq:2,name:'B',students:[],map:{coordinates:[-75.99,45.01]}}],
+  map:{located_stops:2,total_stops:2,context:[],segments:[{from_stop:1,to_stop:2,coordinates:[[-76,45],[-75.99,45.01]],bridge:{coordinates:[[-76,45],[-75.995,45.005]]}}]}};
+ const view=context.window.routeMap(bridged,'zh');frames.forEach(fn=>fn());
+ const legend=descendants(view).find(e=>e.className==='line-legend');
+ const items=legend.children.map(li=>li.children[1].textContent);
+ assert.equal(items.length,2);
+ assert(items[0].startsWith('按路书走通'));
+ assert(items[1].startsWith('导航补齐'));
+ const plain=context.window.routeMap({stops:[],map:{located_stops:0,total_stops:0,context:[],segments:[]}},'zh');
+ assert(!descendants(plain).some(e=>e.className==='line-legend'));
+ console.log('PASS: the legend lists only the line styles on the map');
+}

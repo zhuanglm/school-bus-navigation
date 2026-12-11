@@ -8,8 +8,14 @@ def meters(a,b):
     return 6371008.8*2*math.asin(min(1,math.sqrt(math.sin((lat2-lat1)/2)**2+math.cos(lat1)*math.cos(lat2)*math.sin((lon2-lon1)/2)**2)))
 
 
-def ordered_path(edges,roads,start,end,allowed,max_states=150000,edge_filter=None):
-    """Prototype Dijkstra: keep named-road stages, directed edges and original metadata."""
+def ordered_path(edges,roads,start,end,allowed,max_states=150000,edge_filter=None,links=None):
+    """Prototype Dijkstra: keep named-road stages, directed edges and original metadata.
+
+    links (optional): node -> [(end_node, length, [edges])], short unnamed junction connectors. One may be
+    used only to change from a road to the next one in the route book, as part of the junction; the
+    connector edges stay in the returned path. For the edge filter the turn is still measured from the
+    road before the connector (the previous node carried over is the last one on that road).
+    """
     if not allowed:raise ValueError('missing_road_instructions')
     first=(start,0,start,-1) if edge_filter else (start,0);queue=[(0,first)];best={first:0};prev={};visited=0
     while queue:
@@ -22,7 +28,8 @@ def ordered_path(edges,roads,start,end,allowed,max_states=150000,edge_filter=Non
             seq=[]
             while state!=first:
                 old,edge=prev[state]
-                if edge:seq.append(edge)
+                if isinstance(edge,list):seq.extend(reversed(edge))
+                elif edge:seq.append(edge)
                 state=old
             seq.reverse();return seq
         options=[]
@@ -34,6 +41,11 @@ def ordered_path(edges,roads,start,end,allowed,max_states=150000,edge_filter=Non
         if stage+1<len(allowed) and node in roads[allowed[stage+1]]:
             nxt=(node,stage+1,state[2],state[3]) if edge_filter else (node,stage+1)
             options.append((nxt,None,0))
+        if links and stage+1<len(allowed):
+            for far,length,chain in links.get(node,()):
+                if far not in roads[allowed[stage+1]] or far==node:continue
+                nxt=(far,stage+1,state[2],state[3]) if edge_filter else (far,stage+1)
+                options.append((nxt,chain,length))
         for nxt,edge,extra in options:
             total=cost+extra
             if total<best.get(nxt,float('inf')):
