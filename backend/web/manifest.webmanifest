@@ -1,0 +1,18 @@
+{
+  "id": "/school-nav/",
+  "name": "School Bus Navigation · 校车导航",
+  "short_name": "校车导航",
+  "description": "Route checks and pre-trip prep for school bus drivers.",
+  "lang": "zh-CN",
+  "start_url": "/school-nav/runs?source=pwa",
+  "scope": "/school-nav/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#fbf9f4",
+  "theme_color": "#fbf9f4",
+  "icons": [
+    {"src": "/school-nav/assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "/school-nav/assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "/school-nav/assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}
