@@ -17,7 +17,7 @@ const fixture={outcome:'NEEDS_DECISION',version_id:null,differences:{active_vers
  await page.route('**/runs/*/save',async route=>{const body=JSON.parse(route.request().postData()||'{}');decisions.push([body.decision??null,body.baseline_version_id??null]);
   await route.continue();});
  try{
-  await page.goto(`${base}/`);await page.waitForSelector('#authority option',{state:'attached'});
+  await page.goto(`${base}/upload/desktop`);await page.waitForSelector('#authority option',{state:'attached'});
   await page.setInputFiles('#file',pdf);await page.click('#submit');
   await page.waitForSelector('.run-diff',{timeout:20000});
   if(process.env.SCREENSHOT_DIR)await page.locator('.run-diff').screenshot({path:`${process.env.SCREENSHOT_DIR}/update-diff.png`});
@@ -34,7 +34,7 @@ const fixture={outcome:'NEEDS_DECISION',version_id:null,differences:{active_vers
   // An identical approved version is reused: the link opens it as approved, not as stops to confirm.
   const reuse=await browser.newPage({viewport:{width:1280,height:900}});reuse.on('pageerror',e=>errors.push(e.message));
   await reuse.route('**/runs/*/compare',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({outcome:'REUSED_FROZEN',version_id:'v1',content_state:'FROZEN',lifecycle_state:'ACTIVE'})}));
-  await reuse.goto(`${base}/`);await reuse.waitForSelector('#authority option',{state:'attached'});
+  await reuse.goto(`${base}/upload/desktop`);await reuse.waitForSelector('#authority option',{state:'attached'});
   await reuse.setInputFiles('#file',pdf);await reuse.click('#submit');await reuse.waitForSelector('.run-save a',{timeout:20000});
   assert.equal((await reuse.textContent('.run-save a')).trim(),'打开已批准的路线');
   assert.deepEqual(errors,[]);

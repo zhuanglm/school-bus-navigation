@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 64" width="96" height="64" fill="none">
+  <!-- Big Yellow Bus (Type-C Long School Bus) -->
+  <!-- Roof beacon -->
+  <rect x="26" y="9" width="8" height="4" rx="2" fill="#006A63" stroke="#1C1B17" stroke-width="2.5"/>
+  <!-- Main long body + protruding front engine hood -->
+  <path d="M8 14 C8 12.3 9.3 11 11 11 H66 C68.5 11 70.5 12.5 71.5 14.8 L76 26 H85 C87.2 26 89 27.8 89 30 V44 C89 45.7 87.7 47 86 47 H11 C9.3 47 8 45.7 8 44 V14 Z" fill="#F5B700" stroke="#1C1B17" stroke-width="3" stroke-linejoin="round"/>
+  <!-- Passenger windows + driver windshield -->
+  <rect x="13" y="17" width="10" height="11" rx="2" fill="#FFFFFF" stroke="#1C1B17" stroke-width="2.5"/>
+  <rect x="26" y="17" width="10" height="11" rx="2" fill="#FFFFFF" stroke="#1C1B17" stroke-width="2.5"/>
+  <rect x="39" y="17" width="10" height="11" rx="2" fill="#FFFFFF" stroke="#1C1B17" stroke-width="2.5"/>
+  <rect x="52" y="17" width="10" height="11" rx="2" fill="#FFFFFF" stroke="#1C1B17" stroke-width="2.5"/>
+  <path d="M65 17 H70.2 L73.5 28 H65 V17 Z" fill="#FFFFFF" stroke="#1C1B17" stroke-width="2.5" stroke-linejoin="round"/>
+  <!-- Black rub rail -->
+  <line x1="8" y1="34" x2="76" y2="34" stroke="#1C1B17" stroke-width="3" stroke-linecap="round"/>
+  <!-- Red stop-arm octagons / tail indicator -->
+  <rect x="8" y="37" width="4" height="5" rx="1" fill="#BA1A1A"/>
+  <!-- Headlight -->
+  <rect x="84" y="34" width="5" height="5" rx="1.5" fill="#FFFFFF" stroke="#1C1B17" stroke-width="2"/>
+  <!-- Front & Rear Wheels -->
+  <circle cx="25" cy="48" r="8" fill="#1C1B17"/>
+  <circle cx="25" cy="48" r="3.5" fill="#FBF9F4"/>
+  <circle cx="72" cy="48" r="8" fill="#1C1B17"/>
+  <circle cx="72" cy="48" r="3.5" fill="#FBF9F4"/>
+</svg>

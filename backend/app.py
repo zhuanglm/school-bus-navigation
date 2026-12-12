@@ -167,7 +167,7 @@ def create_app(config=None):
                 return jsonify(error='account_disabled'), 403
             g.login = app.config['UPLOAD_USER']
             return None
-        if request.endpoint in {'index', 'asset', 'library_page', 'version_page', 'formats_page'}:
+        if request.endpoint in {'index', 'desktop_upload', 'asset', 'library_page', 'version_page', 'formats_page'}:
             return redirect('/school-nav/login')
         return jsonify(error='authentication_required'), 401
 
@@ -406,6 +406,9 @@ def create_app(config=None):
                             run['vehicle'] = dict(body_group=preferences['vehicle_body_group'],
                                                   wheelchair_accessible=preferences['wheelchair_accessible'],
                                                   source='upload_default', pdf_body_group=None)
+                        # Progress for the page: the Run codes found so far (no student data), then the map step.
+                        with lock:
+                            jobs[job_id].update(status='mapping', runs_found=[r.get('run') for r in result.get('runs', [])])
                         result = map_preview(result, authority, operator, owner, Path(temp))
         except subprocess.TimeoutExpired:
             result = dict(status='failed', error='parse_timeout')
@@ -463,7 +466,7 @@ def create_app(config=None):
             now = time.monotonic()
             stale = [key for key,value in jobs.items()
                      if now-value['created']>app.config['JOB_TTL']
-                     and value['status'] not in {'queued','parsing'}]
+                     and value['status'] not in {'queued','parsing','mapping'}]
             for key in stale:
                 del jobs[key]
             if len(jobs)>=app.config['MAX_JOBS']:
@@ -485,7 +488,8 @@ def create_app(config=None):
             if time.monotonic()-current['created']>app.config['JOB_TTL']:
                 return jsonify(error='expired'),410
             # Before display is authorised, the browser gets counts per stop, never student names (PRD 11).
-            return jsonify(status=current['status'], result=redact_result(current.get('result')))
+            return jsonify(status=current['status'], runs_found=current.get('runs_found'),
+                           result=redact_result(current.get('result')))
 
     # --- Persistence: per-Run save, accessible Run library, saved versions ---
 
@@ -787,6 +791,12 @@ def create_app(config=None):
 
     @app.get('/upload')
     def index():
+        # Mobile-first upload, parse result and version comparison (docs/UI-DESIGN.md).
+        return send_file(ROOT/'backend/web/upload.html')
+
+    @app.get('/upload/desktop')
+    def desktop_upload():
+        # The earlier desktop preview (map, original steps, format admin link) stays available.
         try:
             format_admin()
             can_manage_formats = True
@@ -805,12 +815,13 @@ def create_app(config=None):
 
     # The PWA shell (manifest, service worker, icons, offline page) is public: it holds no user data.
     PWA_FILES = {'manifest.webmanifest', 'sw.js', 'offline.html', 'mobile.css', 'pwa.js',
+                 'vehicle-big-yellow.svg', 'vehicle-minivan.svg', 'vehicle-minibus.svg',
                  'icon-32.png', 'icon-180.png', 'icon-192.png', 'icon-512.png'}
 
     @app.get('/assets/<name>')
     @app.get('/<name>')
     def asset(name):
-        if name not in {'app.js','map.js','login.js','style.css','library.js','library.css','version.js','review.js','formats.js','formats.css'} | PWA_FILES:
+        if name not in {'app.js','map.js','login.js','style.css','library.js','library.css','version.js','review.js','formats.js','formats.css','upload.js'} | PWA_FILES:
             return jsonify(error='not_found'),404
         if name == 'manifest.webmanifest':
             return send_file(ROOT/'backend/web'/name, mimetype='application/manifest+json')

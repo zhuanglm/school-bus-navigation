@@ -11,7 +11,7 @@ const reviewText=page=>page.textContent('#review');
  page.on('request',r=>{if(r.method()==='POST'&&r.url().endsWith('/recheck'))posts.push(r.url());});
  try{
   if(phase==='save'){
-   await page.goto(`${base}/upload`);await page.waitForSelector('#authority option',{state:'attached'});
+   await page.goto(`${base}/upload/desktop`);await page.waitForSelector('#authority option',{state:'attached'});
    await page.setInputFiles('#file',pdfOrId);await page.click('#submit');
    await page.waitForSelector('.run-save button',{timeout:20000});await page.click('.run-save button');await page.waitForSelector('.run-save a');
    console.log('VERSION',new URL(await page.getAttribute('.run-save a','href'),base).searchParams.get('id'));
