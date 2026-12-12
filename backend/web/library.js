@@ -67,11 +67,10 @@ function group(g,forceOpen){const W=w(),expanded=forceOpen||openRoutes.has(g.rou
   if(now)openRoutes.add(g.route);else openRoutes.delete(g.route);try{sessionStorage.setItem('school-nav-open-routes',JSON.stringify([...openRoutes]));}catch(e){}};
  box.append(head,body);return box;}
 // Vehicle icons for the group title (same drawings as the upload page's vehicle buttons; the name is the label).
-const VEHICLE_PATHS={MINIVAN:'M3 16V9l3-3h11l4 5v5H3Zm0-5h18M7 16v2m10-2v2',MINIBUS:'M4 17V7c0-2 13-2 15 0l1 4v6H4Zm0-6h16M8 17v2m9-2v2',
- BIG_YELLOW:'M3 17V6c0-2 18-2 18 0v11H3Zm0-6h18M7 17v2m10-2v2M7 14h.01M17 14h.01',UNKNOWN:'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5V14M12 17h.01'};
-function vehicleIcon(kind,label){const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),path=document.createElementNS(ns,'path');
- svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('class','vehicle-icon vehicle-'+kind.toLowerCase());svg.setAttribute('role','img');svg.setAttribute('aria-label',label);
- const tip=document.createElementNS(ns,'title');tip.textContent=label;path.setAttribute('d',VEHICLE_PATHS[kind]||VEHICLE_PATHS.UNKNOWN);svg.append(tip,path);return svg;}
+// Unknown body type has no drawing: shown as a short text tag instead.
+const VEHICLE_FILES={MINIVAN:'vehicle-minivan.svg',MINIBUS:'vehicle-minibus.svg',BIG_YELLOW:'vehicle-big-yellow.svg'};
+function vehicleIcon(kind,label){if(!VEHICLE_FILES[kind])return node('span',label,'vehicle-tag');
+ const img=node('img',undefined,'vehicle-icon');img.src='/school-nav/assets/'+VEHICLE_FILES[kind];img.alt=label;img.title=label;img.width=36;img.height=24;return img;}
 // A save from the upload page, and an upload still parsing or unsaved in this tab (mobile upload page).
 function renderBanners(){const W=w();let flash=null,upload=null;
  try{flash=JSON.parse(sessionStorage.getItem('school-nav-flash')||'null');upload=JSON.parse(sessionStorage.getItem('school-nav-upload')||'null');}catch(e){}

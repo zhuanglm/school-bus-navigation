@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 64" width="96" height="64" fill="none">
+  <!-- Mini Van (Aerodynamic Passenger Van) -->
+  <!-- Roofline + sloped windshield + lower profile -->
+  <path d="M15 26 L21 17 C22.5 15 24.8 14 27.2 14 H56 C59.2 14 62.2 15.6 64.2 18.2 L72 28 H81 C83.2 28 85 29.8 85 32 V43 C85 44.7 83.7 46 82 46 H16 C14.3 46 13 44.7 13 43 V31 C13 29.1 13.8 27.3 15 26 Z" fill="#006A63" stroke="#1C1B17" stroke-width="3" stroke-linejoin="round"/>
+  <!-- Rear quarter window, sliding door window, front cab window -->
+  <path d="M21 26 L24.5 19 H35 V28 H21 V26 Z" fill="#FFFFFF" stroke="#1C1B17" stroke-width="2.5" stroke-linejoin="round"/>
+  <rect x="39" y="19" width="13" height="9" rx="2" fill="#FFFFFF" stroke="#1C1B17" stroke-width="2.5"/>
+  <path d="M56 19 H61.8 L67.5 28 H56 V19 Z" fill="#FFFFFF" stroke="#1C1B17" stroke-width="2.5" stroke-linejoin="round"/>
+  <!-- Sliding door handle & seam -->
+  <line x1="54" y1="28" x2="54" y2="45" stroke="#1C1B17" stroke-width="2"/>
+  <line x1="47" y1="33" x2="51" y2="33" stroke="#F5B700" stroke-width="2.5" stroke-linecap="round"/>
+  <!-- Amber roof marker + headlight -->
+  <rect x="80" y="34" width="5" height="4.5" rx="1.5" fill="#F5B700" stroke="#1C1B17" stroke-width="2"/>
+  <!-- Front & Rear Wheels -->
+  <circle cx="29" cy="47" r="7" fill="#1C1B17"/>
+  <circle cx="29" cy="47" r="3" fill="#FBF9F4"/>
+  <circle cx="69" cy="47" r="7" fill="#1C1B17"/>
+  <circle cx="69" cy="47" r="3" fill="#FBF9F4"/>
+</svg>

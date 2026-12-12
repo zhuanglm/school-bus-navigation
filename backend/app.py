@@ -815,6 +815,7 @@ def create_app(config=None):
 
     # The PWA shell (manifest, service worker, icons, offline page) is public: it holds no user data.
     PWA_FILES = {'manifest.webmanifest', 'sw.js', 'offline.html', 'mobile.css', 'pwa.js',
+                 'vehicle-big-yellow.svg', 'vehicle-minivan.svg', 'vehicle-minibus.svg',
                  'icon-32.png', 'icon-180.png', 'icon-192.png', 'icon-512.png'}
 
     @app.get('/assets/<name>')

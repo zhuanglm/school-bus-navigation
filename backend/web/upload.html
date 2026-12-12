@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>上传路书 · 校车导航</title>
 <meta name="theme-color" content="#fbf9f4"><link rel="manifest" href="/school-nav/manifest.webmanifest"><link rel="icon" href="/school-nav/assets/icon-32.png" sizes="32x32"><link rel="apple-touch-icon" href="/school-nav/assets/icon-180.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="校车导航">
-<link rel="stylesheet" href="/school-nav/assets/mobile.css?v=20261212-upload-1"><script src="/school-nav/assets/pwa.js?v=20261211-pwa-1" defer></script><script src="/school-nav/assets/upload.js?v=20261212-upload-3" defer></script></head>
+<link rel="stylesheet" href="/school-nav/assets/mobile.css?v=20261212-upload-1"><script src="/school-nav/assets/pwa.js?v=20261211-pwa-1" defer></script><script src="/school-nav/assets/upload.js?v=20261212-upload-4" defer></script></head>
 <body>
 <header class="appbar upload-bar"><a class="back" href="/school-nav/runs" data-leave aria-label="返回" id="back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg></a><div class="titles"><h1 data-i18n="title">上传路书</h1><p class="sub" id="org-line"></p></div><div class="state-chips" id="state" role="status" aria-label="上传状态"><span data-state="ready" data-i18n="state_ready">就绪</span><span data-state="parsing" data-i18n="state_parsing">解析中</span><span data-state="error" data-i18n="state_error">出错</span><span data-state="rejected" data-i18n="state_rejected">被拒绝</span></div></header>
 <main class="routes upload-page">
@@ -23,9 +23,9 @@
  <section class="card">
   <h2 class="step" data-i18n="step_vehicle">选择车型</h2>
   <fieldset class="chips vehicle-chips"><legend data-i18n="vehicle">车身类型</legend>
-   <label class="chip"><input type="radio" name="vehicle_body_group" value="MINIVAN"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16V9l3-3h11l4 5v5H3Zm0-5h18M7 16v2m10-2v2"/></svg><b data-i18n="MINIVAN_short">Mini van</b></span></label>
-   <label class="chip"><input type="radio" name="vehicle_body_group" value="MINIBUS"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17V7c0-2 13-2 15 0l1 4v6H4Zm0-6h16M8 17v2m9-2v2"/></svg><b data-i18n="MINIBUS_short">Minibus</b></span></label>
-   <label class="chip"><input type="radio" name="vehicle_body_group" value="BIG_YELLOW" checked><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17V6c0-2 18-2 18 0v11H3Zm0-6h18M7 17v2m10-2v2M7 14h.01M17 14h.01"/></svg><b data-i18n="BIG_YELLOW_short">Big Yellow</b></span></label>
+   <label class="chip"><input type="radio" name="vehicle_body_group" value="MINIVAN"><span><img src="/school-nav/assets/vehicle-minivan.svg" alt="" width="48" height="32"><b data-i18n="MINIVAN_short">Mini van</b></span></label>
+   <label class="chip"><input type="radio" name="vehicle_body_group" value="MINIBUS"><span><img src="/school-nav/assets/vehicle-minibus.svg" alt="" width="48" height="32"><b data-i18n="MINIBUS_short">Minibus</b></span></label>
+   <label class="chip"><input type="radio" name="vehicle_body_group" value="BIG_YELLOW" checked><span><img src="/school-nav/assets/vehicle-big-yellow.svg" alt="" width="48" height="32"><b data-i18n="BIG_YELLOW_short">Big Yellow</b></span></label>
   </fieldset>
   <fieldset class="chips wheel-chips"><legend data-i18n="wheelchair">轮椅配置</legend>
    <label class="chip small"><input type="radio" name="wheelchair_accessible" value="false" checked><span><b data-i18n="wc_no">无</b></span></label>

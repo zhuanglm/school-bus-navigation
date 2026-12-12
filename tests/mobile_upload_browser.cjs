@@ -27,6 +27,7 @@ const PHONE={viewport:{width:390,height:844},deviceScaleFactor:shots?2:1,hasTouc
   await page.waitForFunction(()=>document.querySelector('#org-card').hidden&&!document.querySelector('#submit').disabled);await page.unroute('**/api/context');
   assert.equal(await page.getAttribute('.bottom-nav a[aria-current="page"]','href'),'/school-nav/upload');
   assert.ok(await page.isChecked('input[name="vehicle_body_group"][value="BIG_YELLOW"]'));
+  await page.waitForFunction(()=>{const i=[...document.querySelectorAll('.vehicle-chips img')];return i.length===3&&i.every(x=>x.complete&&x.naturalWidth>0);});
   await shot(page,'1-upload-form.png');
 
   // Not a PDF: a clear failure, the vehicle choice is kept, retry is offered.
@@ -80,7 +81,8 @@ const PHONE={viewport:{width:390,height:844},deviceScaleFactor:shots?2:1,hasTouc
   assert.match(await page.textContent('#upload-banner'),/还有 Run 未保存/);
   assert.equal(await page.$$eval('.route-group',g=>g.length),1);
   assert.match(await page.textContent('.group-head'),/线路 V00/);assert.match(await page.textContent('.group-head'),/1 个 Run/);
-  assert.equal(await page.getAttribute('.group-head svg.vehicle-icon','aria-label'),'Big Yellow','the vehicle is an icon with a label');
+  assert.equal(await page.getAttribute('.group-head img.vehicle-icon','alt'),'Big Yellow','the vehicle is an icon with a label');
+  assert.ok(await page.$eval('.group-head img.vehicle-icon',i=>i.complete&&i.naturalWidth>0),'the icon loads');
   assert.equal(await page.getAttribute('.group-head','aria-expanded'),'true','a single route opens by itself');
   assert.match(await page.textContent('.run-card'),/SYN\.001/);assert.doesNotMatch(await page.textContent('.run-card'),/线路 V00|Big Yellow/,'no repeated route or vehicle in the Run card');
   await shot(page,'6-my-routes.png');
