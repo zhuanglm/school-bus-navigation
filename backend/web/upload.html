@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>上传路书 · 校车导航</title>
 <meta name="theme-color" content="#fbf9f4"><link rel="manifest" href="/school-nav/manifest.webmanifest"><link rel="icon" href="/school-nav/assets/icon-32.png" sizes="32x32"><link rel="apple-touch-icon" href="/school-nav/assets/icon-180.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="校车导航">
-<link rel="stylesheet" href="/school-nav/assets/mobile.css?v=20261212-upload-1"><script src="/school-nav/assets/pwa.js?v=20261211-pwa-1" defer></script><script src="/school-nav/assets/upload.js?v=20261212-upload-5" defer></script></head>
+<link rel="stylesheet" href="/school-nav/assets/mobile.css?v=20261212-upload-1"><script src="/school-nav/assets/pwa.js?v=20261211-pwa-1" defer></script><script src="/school-nav/assets/upload.js?v=20261212-both-1" defer></script></head>
 <body>
 <header class="appbar upload-bar"><a class="back" href="/school-nav/runs" data-leave aria-label="返回" id="back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg></a><div class="titles"><h1 data-i18n="title">上传路书</h1><p class="sub" id="org-line"></p></div><div class="state-chips" id="state" role="status" aria-label="上传状态"><span data-state="ready" data-i18n="state_ready">就绪</span><span data-state="parsing" data-i18n="state_parsing">解析中</span><span data-state="error" data-i18n="state_error">出错</span><span data-state="rejected" data-i18n="state_rejected">被拒绝</span></div></header>
 <main class="routes upload-page">
@@ -57,7 +57,7 @@
  <div class="run-grid" id="run-list"></div>
  <button type="button" class="btn btn-outline btn-block" id="new-upload" data-i18n="new_upload">上传另一份 PDF</button>
 </section>
-<p class="privacy"><a href="/school-nav/upload/desktop" id="desktop-link" data-i18n="desktop">电脑版详细预览</a></p>
+<p class="privacy"><a href="/school-nav/upload?ui=desktop" id="desktop-link" data-i18n="desktop">电脑版</a></p>
 </main>
 <nav class="bottom-nav" aria-label="Main"><a href="/school-nav/runs" data-leave><span class="pill"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM18 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="M8 17h6a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h6"/></svg></span><span data-i18n="nav_routes">线路</span></a><a href="/school-nav/upload" aria-current="page"><span class="pill"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5M12 18v-6m-3 3 3-3 3 3"/></svg></span><span data-i18n="nav_upload">上传</span></a><a href="/school-nav/runs#account" data-leave><span class="pill"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></span><span data-i18n="nav_account">我的</span></a></nav>
 <dialog class="sheet" id="leave" aria-labelledby="leave-title"><div class="sheet-grip" aria-hidden="true"></div><div class="sheet-body">

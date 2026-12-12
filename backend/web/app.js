@@ -6,6 +6,7 @@ fr:{save_run:'Enregistrer ce trajet comme brouillon',saving:'Enregistrement…',
 Object.assign(words.zh,{file_reading:'正在读取文件；云端文件可能需要先下载，请稍候…',file_read_failed:'无法读取所选文件。请重新选择 Google Drive 中的 PDF；仍失败时，先下载到手机，再从“下载”目录选择。'});
 Object.assign(words.en,{file_reading:'Reading the file. Cloud files may need to download first…',file_read_failed:'Could not read the selected file. Select the PDF from Google Drive again; if it still fails, download it to your phone and choose it from Downloads.'});
 Object.assign(words.fr,{file_reading:'Lecture du fichier. Un fichier cloud peut devoir être téléchargé…',file_read_failed:'Impossible de lire le fichier. Sélectionnez de nouveau le PDF dans Google Drive ; sinon, téléchargez-le sur le téléphone et choisissez-le dans Téléchargements.'});
+Object.assign(words.zh,{mobile_version:'手机版'});Object.assign(words.en,{mobile_version:'Mobile version'});Object.assign(words.fr,{mobile_version:'Version mobile'});
 let lang='zh',data=null,currentJob=null,selected=0,busy=false,statusKey='';
 const $=s=>document.querySelector(s),t=k=>words[lang][k]||words[lang].error;
 // All PDF-origin strings are inserted with textContent, never HTML.

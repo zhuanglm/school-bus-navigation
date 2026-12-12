@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>已保存的 Run</title><link rel="stylesheet" href="/school-nav/assets/library.css?v=20261207-store-1"><script src="/school-nav/assets/library-desktop.js?v=20261212-both-1" defer></script></head>
+<body>
+<header class="topbar"><a class="brand" href="/school-nav/upload"><span class="brand-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 17h12V6c0-2-12-2-12 0v11Zm0-7h12M8 17v3m8-3v3M8 13h.01M16 13h.01"/></svg></span><span data-i18n="brand">校车导航<small>路线工作台</small></span></a><div class="account"><select id="language" aria-label="Language"><option value="zh">中文</option><option value="en">English</option><option value="fr">Français</option></select><a class="secondary" href="/school-nav/runs?ui=mobile" id="mobile-link" data-i18n="mobile_version">手机版</a><button type="button" class="secondary" id="logout">退出 / Sign out</button></div></header>
+<main>
+<section class="page-heading"><div><p class="eyebrow" id="year"></p><h1 data-i18n="title">我的路线</h1><p class="description" data-i18n="description">每个 Run 独立保存，打开即可查看或继续审核。</p></div><a class="primary upload-button" href="/school-nav/upload" data-i18n="upload">＋ 上传新路书</a></section>
+<p id="status" role="status" aria-live="polite"></p>
+<section class="overview" aria-label="概况" id="overview" hidden><div><span data-i18n="total">可访问行程</span><strong id="total">0</strong></div><div><span><i class="dot teal"></i> <span data-i18n="active">当前生效</span></span><strong id="active-total">0</strong></div><div><span><i class="dot amber"></i> <span data-i18n="draft">待我确认</span></span><strong id="draft-total">0</strong></div><div><span><i class="dot blue"></i> <span data-i18n="future">尚未生效</span></span><strong id="future-total">0</strong></div></section>
+<section class="library" id="library" hidden>
+<div class="toolbar"><label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="search" type="search" aria-label="搜索"></label><label class="select-wrap"><span data-i18n="school">学校</span><select id="school"></select></label><label class="select-wrap"><span data-i18n="sort">排序</span><select id="sort"><option value="recent" data-i18n="recent">最近保存</option><option value="code" data-i18n="code">Run 编号</option></select></label></div>
+<div class="tabs-row"><div class="tabs" role="tablist"><button role="tab" aria-selected="true" data-filter="all"></button><button role="tab" aria-selected="false" data-filter="draft"></button><button role="tab" aria-selected="false" data-filter="active"></button><button role="tab" aria-selected="false" data-filter="future"></button></div><span class="list-count" id="count" aria-live="polite"></span></div>
+<div class="run-grid" id="runs"></div><div class="empty" id="empty" hidden><span class="empty-icon">⌕</span><h2 id="empty-title"></h2><p id="empty-text"></p><button class="secondary" id="clear" data-i18n="clear">清除筛选</button></div>
+</section>
+<footer><span class="lock-icon" aria-hidden="true">▣</span> <span data-i18n="footer">这里只显示当前用户有权限访问的 Run。</span></footer>
+</main>
+</body></html>

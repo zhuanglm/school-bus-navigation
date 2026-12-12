@@ -348,7 +348,7 @@ class SignInTest(StorageCase, unittest.TestCase):
         self.assertEqual(self.post('/login', admin, data={'csrf': csrf, 'username': 'raymond',
                                                        'password': PASSWORD}).status_code, 303)
         self.assertEqual(self.get('/upload/desktop', admin).data.count(b'id="formats-link"'), 1)
-        self.assertNotIn(b'id="formats-link"', self.get('/upload', admin).data)  # mobile driver flow: no format admin
+        self.assertNotIn(b'id="formats-link"', self.get('/upload?ui=mobile', admin).data)  # mobile driver flow: no format admin
         self.assertEqual(self.get('/formats', admin).status_code, 200)
 
     def test_canonical_pages_and_legacy_links(self):
@@ -372,8 +372,29 @@ class SignInTest(StorageCase, unittest.TestCase):
         for path in ('/runs', '/upload', '/upload/desktop'):
             self.assertEqual(self.get(path).status_code, 200)
         self.assertIn(b'href="/school-nav/runs"', self.get('/upload').data)
-        self.assertIn(b'/school-nav/assets/upload.js', self.get('/upload').data)
         self.assertIn(b'/school-nav/assets/app.js', self.get('/upload/desktop').data)
+        self.assertEqual(self.get('/assets/library-desktop.js').status_code, 200)
+
+    def test_desktop_and_mobile_pages_live_side_by_side(self):
+        self.register()
+        phone = {'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Mobile/15E148 Safari/604.1'}
+        pc = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0 Safari/537.36'}
+        # By device: phones get the app pages, computers the desktop pages, at the same addresses.
+        self.assertIn(b'upload.js', self.get('/upload', headers=phone).data)
+        self.assertIn(b'library.js?', self.get('/runs', headers=phone).data)
+        self.assertIn(b'app.js', self.get('/upload', headers=pc).data)
+        self.assertIn(b'library-desktop.js', self.get('/runs', headers=pc).data)
+        self.assertIn(b'library.js?', self.get('/runs?source=pwa', headers=pc).data)  # the installed app
+        self.assertEqual(self.get('/runs', headers=pc).headers['Vary'], 'Cookie, User-Agent')
+        # An explicit choice is remembered for both pages until switched back.
+        r = self.get('/runs?ui=desktop', headers=phone)
+        self.assertIn(b'library-desktop.js', r.data)
+        self.assertIn('school_nav_ui=desktop', r.headers['Set-Cookie'])
+        self.assertIn(b'app.js', self.get('/upload', headers=phone).data)
+        self.assertIn(b'id="mobile-link"', self.get('/upload', headers=phone).data)
+        self.assertIn(b'library.js?', self.get('/runs?ui=mobile', headers=phone).data)
+        self.assertIn(b'upload.js', self.get('/upload', headers=phone).data)
+        self.assertIn(b'upload.js', self.get('/upload', headers=pc).data)
         self.assertEqual(self.get('/assets/upload.js').status_code, 200)
 
     def test_preexisting_legacy_google_callback_uses_original_redirect_uri(self):
