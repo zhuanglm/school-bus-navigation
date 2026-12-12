@@ -321,3 +321,6 @@ fieldset.vehicle-chips{grid-template-columns:repeat(3,1fr)}
 .run-code{font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:13px;font-weight:700;padding:3px 8px;border-radius:6px;background:var(--surface-2)}
 .run-route{margin:0;font-size:17px;line-height:1.25}
 @media (min-width:760px){.group-body{display:grid;grid-template-columns:1fr 1fr}}
+.group-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.vehicle-icon{width:26px;height:26px;padding:3px;border-radius:7px;fill:none;stroke:var(--text);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;background:var(--surface-2);flex:none}
+.vehicle-icon.vehicle-big_yellow{background:var(--bus);stroke:var(--on-bus)}

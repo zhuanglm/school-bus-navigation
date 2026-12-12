@@ -79,9 +79,10 @@ const PHONE={viewport:{width:390,height:844},deviceScaleFactor:shots?2:1,hasTouc
   assert.match(await page.textContent('#flash'),/SYN\.001 已保存为草稿/);
   assert.match(await page.textContent('#upload-banner'),/还有 Run 未保存/);
   assert.equal(await page.$$eval('.route-group',g=>g.length),1);
-  assert.match(await page.textContent('.group-head'),/线路 V00 · Big Yellow/);assert.match(await page.textContent('.group-head'),/1 个 Run/);
+  assert.match(await page.textContent('.group-head'),/线路 V00/);assert.match(await page.textContent('.group-head'),/1 个 Run/);
+  assert.equal(await page.getAttribute('.group-head svg.vehicle-icon','aria-label'),'Big Yellow','the vehicle is an icon with a label');
   assert.equal(await page.getAttribute('.group-head','aria-expanded'),'true','a single route opens by itself');
-  assert.match(await page.textContent('.run-card'),/SYN\.001/);assert.match(await page.textContent('.run-card .run-route'),/线路 V00/);
+  assert.match(await page.textContent('.run-card'),/SYN\.001/);assert.doesNotMatch(await page.textContent('.run-card'),/线路 V00|Big Yellow/,'no repeated route or vehicle in the Run card');
   await shot(page,'6-my-routes.png');
   await page.click('.group-head');assert.equal(await page.getAttribute('.group-head','aria-expanded'),'false');assert.ok(await page.isHidden('.run-card'));
   await page.click('.group-head');
