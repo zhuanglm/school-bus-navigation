@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>我的路线 · 校车导航</title>
 <meta name="theme-color" content="#fbf9f4"><link rel="manifest" href="/school-nav/manifest.webmanifest"><link rel="icon" href="/school-nav/assets/icon-32.png" sizes="32x32"><link rel="apple-touch-icon" href="/school-nav/assets/icon-180.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="校车导航">
-<link rel="stylesheet" href="/school-nav/assets/mobile.css?v=20261212-upload-1"><script src="/school-nav/assets/pwa.js?v=20261211-pwa-1" defer></script><script src="/school-nav/assets/library.js?v=20261212-upload-4" defer></script></head>
+<link rel="stylesheet" href="/school-nav/assets/mobile.css?v=20261212-upload-1"><script src="/school-nav/assets/pwa.js?v=20261211-pwa-1" defer></script><script src="/school-nav/assets/library.js?v=20261212-upload-5" defer></script></head>
 <body>
 <header class="appbar"><img src="/school-nav/assets/icon-192.png" alt="" width="36" height="36"><div class="titles"><h1 data-i18n="title">我的路线</h1><p class="sub" id="org-line"></p></div><div class="lang" id="language" role="group" aria-label="Language"><button type="button" data-lang="en">EN</button><button type="button" data-lang="zh">中文</button><button type="button" data-lang="fr">FR</button></div></header>
 <main class="routes">
@@ -17,7 +17,6 @@
 <div class="route-groups" id="runs"></div>
 <div class="empty" id="empty" hidden><span class="empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 17h12V6c0-2-12-2-12 0v11Zm0-7h12M8 17v3m8-3v3M8 13h.01M16 13h.01"/></svg></span><h2 id="empty-title"></h2><p id="empty-text"></p><a class="btn btn-primary" id="empty-upload" href="/school-nav/upload" data-i18n="upload">上传路书</a><button class="btn btn-outline" id="clear" data-i18n="clear">清除筛选</button></div>
 </section>
-<p class="privacy" data-i18n="footer">这里只显示你有权限访问的 Run。</p>
 </main>
 <nav class="bottom-nav" aria-label="Main"><a href="/school-nav/runs" aria-current="page"><span class="pill"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM18 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/><path d="M8 17h6a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h6"/></svg></span><span data-i18n="nav_routes">线路</span></a><a href="/school-nav/upload"><span class="pill"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5M12 18v-6m-3 3 3-3 3 3"/></svg></span><span data-i18n="nav_upload">上传</span></a><button type="button" id="account-open"><span class="pill"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg></span><span data-i18n="nav_account">我的</span></button></nav>
 <dialog class="sheet" id="account" aria-labelledby="account-title"><div class="sheet-grip" aria-hidden="true"></div><div class="sheet-body">
