@@ -34,9 +34,10 @@ from .route_pipeline import build_route, choose, same_place
 from .store import canonical_hash
 from prototype.road_geometry import meters
 
-ALGORITHM = 'recheck-10'  # 6: exception-only, 30 m; 7: confirmed ends record length differences only;
+ALGORITHM = 'recheck-11'  # 6: exception-only, 30 m; 7: confirmed ends record length differences only;
 #                          8: only without route issues; 9: per-point and per-segment input hashes;
-#                          10: same-place stops follow the stop before them (PRD 7.4.5)
+#                          10: same-place stops follow the stop before them (PRD 7.4.5);
+#                          11: a same-place group shares the position any member was located at
 # Bump ALGORITHM whenever matching or check logic changes (backend/README.md): saved routes keep showing old
 # results as current until it changes.
 STALE_RUNNING = timedelta(minutes=10)
