@@ -27,7 +27,7 @@ zh:{title:'上传路书',step_org:'运输局 · 公司',step_vehicle:'选择车�
  save_failed:'保存失败，可直接重试；重试不会产生重复草稿。',
  leave_title:'还有 Run 没有保存',leave_text:n=>`有 ${n} 个 Run 还没保存。离开后 30 分钟内从“上传”回到本页仍可继续（仅限这个浏览器窗口）；之后或服务器重启后需要重新上传。`,leave_stay:'留下继续处理',leave_go:'仍然离开',
  context_loading:'正在加载运输局和公司…',context_failed:'无法加载运输局和公司，请重试。',
- file_required:'请先选择 PDF 文件。',pdf_required:'请选择 PDF 文件。',file_too_large:'文件超过 5 MB 上限。',organization_required:'请选择运输局和公司。',vehicle_body_group_required:'请选择车型（不确定时选“未知”）。',invalid_wheelchair:'轮椅配置无效。',
+ file_required:'请先选择 PDF 文件。',file_read_failed:'无法读取所选文件。请重新选择 Google Drive 中的 PDF；仍失败时，先下载到手机，再从“下载”目录选择。',pdf_required:'请选择 PDF 文件。',file_too_large:'文件超过 5 MB 上限。',organization_required:'请选择运输局和公司。',vehicle_body_group_required:'请选择车型（不确定时选“未知”）。',invalid_wheelchair:'轮椅配置无效。',
  synthetic_only:'当前服务器只接受测试样本，不接受真实路书。',queue_full:'当前任务较多，请稍后重试。',operator_mismatch:'承运商不符：这份路书属于其他公司，没有导入任何 Run。',
  page_limit:'PDF 超过 15 页或没有页面。',text_pdf_required:'需要文字版 PDF，暂不支持扫描件或图片。',text_limit:'PDF 文字量超过上限。',
  unsupported_format:'格式不支持：目前支持 Voyago 和 BusPlanner 路书。其他格式需要管理员先添加解析配置。',format_conflict:'格式冲突：有两份解析配置都认为能读这个文件，请联系管理员。',
@@ -57,7 +57,7 @@ en:{title:'Upload route book',step_org:'Authority · company',step_vehicle:'Sele
  save_failed:'Save failed; retrying will not create a duplicate draft.',
  leave_title:'Some runs are not saved',leave_text:n=>`${n} run${n===1?' is':'s are'} not saved. Within 30 minutes you can come back through Upload in this browser window; after that, or after a server restart, upload again.`,leave_stay:'Stay and continue',leave_go:'Leave anyway',
  context_loading:'Loading authority and company…',context_failed:'Could not load organizations. Please retry.',
- file_required:'Choose a PDF file first.',pdf_required:'Choose a PDF file.',file_too_large:'File exceeds 5 MB.',organization_required:'Choose an authority and company.',vehicle_body_group_required:'Choose a vehicle (use “Unknown” if unsure).',invalid_wheelchair:'Invalid wheelchair setting.',
+ file_required:'Choose a PDF file first.',file_read_failed:'Could not read the selected file. Select the PDF from Google Drive again; if it still fails, download it to your phone and choose it from Downloads.',pdf_required:'Choose a PDF file.',file_too_large:'File exceeds 5 MB.',organization_required:'Choose an authority and company.',vehicle_body_group_required:'Choose a vehicle (use “Unknown” if unsure).',invalid_wheelchair:'Invalid wheelchair setting.',
  synthetic_only:'This server only accepts the test sample, not real route books.',queue_full:'The queue is full. Try again later.',operator_mismatch:'Operator mismatch: this route book belongs to another company. No runs were imported.',
  page_limit:'The PDF has more than 15 pages or none.',text_pdf_required:'A text-based PDF is required; scans and images are not supported.',text_limit:'The PDF contains too much text.',
  unsupported_format:'Format not supported: Voyago and BusPlanner route books are supported. Other formats need a parser configuration added by an administrator.',format_conflict:'Format conflict: two parser configurations claim this file. Please contact an administrator.',
@@ -87,7 +87,7 @@ fr:{title:'Importer une feuille de route',step_org:'Organisme · entreprise',ste
  save_failed:'Échec de l’enregistrement; réessayer ne crée pas de doublon.',
  leave_title:'Des trajets ne sont pas enregistrés',leave_text:n=>`${n} trajet${n===1?' n’est':'s ne sont'} pas enregistré${n===1?'':'s'}. Pendant 30 minutes, vous pouvez revenir par « Importer » dans cette fenêtre; ensuite, ou après un redémarrage du serveur, il faudra importer de nouveau.`,leave_stay:'Rester et continuer',leave_go:'Quitter quand même',
  context_loading:'Chargement de l’organisme et de l’entreprise…',context_failed:'Impossible de charger les organismes. Réessayez.',
- file_required:'Choisissez d’abord un PDF.',pdf_required:'Choisissez un fichier PDF.',file_too_large:'Le fichier dépasse 5 Mo.',organization_required:'Choisissez un organisme et une entreprise.',vehicle_body_group_required:'Choisissez un véhicule (« Inconnu » en cas de doute).',invalid_wheelchair:'Valeur fauteuil roulant invalide.',
+ file_required:'Choisissez d’abord un PDF.',file_read_failed:'Impossible de lire le fichier. Sélectionnez de nouveau le PDF dans Google Drive ; sinon, téléchargez-le sur le téléphone et choisissez-le dans Téléchargements.',pdf_required:'Choisissez un fichier PDF.',file_too_large:'Le fichier dépasse 5 Mo.',organization_required:'Choisissez un organisme et une entreprise.',vehicle_body_group_required:'Choisissez un véhicule (« Inconnu » en cas de doute).',invalid_wheelchair:'Valeur fauteuil roulant invalide.',
  synthetic_only:'Ce serveur n’accepte que l’échantillon de test, pas de vraies feuilles de route.',queue_full:'Trop de tâches. Réessayez plus tard.',operator_mismatch:'Transporteur non conforme : cette feuille appartient à une autre entreprise. Aucun trajet importé.',
  page_limit:'Le PDF dépasse 15 pages ou est vide.',text_pdf_required:'Un PDF textuel est requis; les numérisations ne sont pas prises en charge.',text_limit:'Le PDF contient trop de texte.',
  unsupported_format:'Format non pris en charge : les feuilles Voyago et BusPlanner sont acceptées. Les autres formats nécessitent une configuration ajoutée par un administrateur.',format_conflict:'Conflit de format : deux configurations revendiquent ce fichier. Contactez un administrateur.',
@@ -160,7 +160,25 @@ $('#org-retry').onclick=loadOrgContext;
 function showFile(){const f=$('#file').files[0];
  $('#file-name').textContent=f?f.name:t('no_file');$('#file-meta').textContent=f?t('file_hint'):t('limits');
  $('#file-button').textContent=t(f?'choose_other':'choose');$('.file-pick').classList.toggle('chosen',!!f);}
-$('#file').onchange=()=>{showFile();if(statusError)status('');};
+// Read the file as soon as it is chosen (same fix as the desktop page, PR 11): a cloud-provider File
+// (Google Drive, iCloud) can become unreadable before the upload, so the upload sends a byte-backed Blob.
+let uploadSelection=null;
+function snapshotUploadFile(file){
+ if(uploadSelection?.reader?.readyState===1)uploadSelection.reader.abort();
+ if(!file){uploadSelection=null;return null;}
+ const selection={file,reader:null,promise:null};uploadSelection=selection;
+ selection.promise=new Promise(resolve=>{
+  if(file.size>5*1024*1024){resolve({error:'file_too_large'});return;}
+  try{const reader=new FileReader();selection.reader=reader;
+   reader.onerror=reader.onabort=()=>resolve({error:'file_read_failed'});
+   reader.onload=()=>{const bytes=reader.result;
+    if(!bytes||!bytes.byteLength){resolve({error:'file_read_failed'});return;}
+    if(bytes.byteLength>5*1024*1024){resolve({error:'file_too_large'});return;}
+    resolve({blob:new Blob([bytes],{type:'application/pdf'}),name:file.name||'route.pdf'});};
+   reader.readAsArrayBuffer(file);  // start synchronously, before the change handler returns
+  }catch(e){resolve({error:'file_read_failed'});}});
+ return selection;}
+$('#file').onchange=()=>{snapshotUploadFile($('#file').files[0]);showFile();if(statusError)status('');};
 
 // ---- Phases: form → progress → results | failure
 // The design keeps the choices visible (read-only) while parsing; the header chips name the state.
@@ -192,7 +210,8 @@ async function submitUpload(){if(busy)return;const file=$('#file').files[0],f=$(
  if(!file){status('file_required',true);return;}if(file.size>5*1024*1024){status('file_too_large',true);return;}
  if(!f.authority.value||!f.operator.value){status('organization_required',true);return;}
  busy=true;$('#submit').disabled=true;data=null;currentJob=null;forgetUpload();uploadStarted=Date.now();fileLabel=file.name;status('');stage='upload';phase('progress');renderProgress();window.scrollTo(0,0);
- try{const body=new FormData();body.append('file',file);for(const name of ['authority','operator','vehicle_body_group','wheelchair_accessible'])body.append(name,f[name].value);
+ try{const selection=uploadSelection?.file===file?uploadSelection:snapshotUploadFile(file),ready=await selection.promise;if(ready.error)throw new Error(ready.error);
+  const body=new FormData();body.append('file',ready.blob,ready.name);for(const name of ['authority','operator','vehicle_body_group','wheelchair_accessible'])body.append(name,f[name].value);
   const res=await fetch('/school-nav/api/uploads',{method:'POST',body});if(res.status===401)return toLogin();
   const result=await res.json().catch(()=>({}));if(!res.ok)throw new Error(result.error);
   currentJob={id:result.job_id,token:result.job_token};stage='queued';runsFound=null;rememberUpload();renderProgress();
