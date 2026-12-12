@@ -5,6 +5,7 @@ import hmac
 from io import BytesIO
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -13,7 +14,7 @@ import tempfile
 import threading
 import time
 
-from flask import Flask, g, jsonify, request, send_file, session, redirect, render_template_string
+from flask import Flask, g, jsonify, make_response, request, send_file, session, redirect, render_template_string
 from datetime import timedelta
 from . import auth
 from .approval import activate, approval_status, approve, create_revision
@@ -790,14 +791,42 @@ def create_app(config=None):
         format_admin()
         return send_file(ROOT/'backend/web/formats.html')
 
+    # The phone app and the desktop web pages live side by side at the same addresses (/runs, /upload):
+    # ?ui=mobile|desktop chooses and is remembered in a cookie; otherwise phones and the installed app get
+    # the mobile pages and everything else the desktop pages.
+    UI_COOKIE = 'school_nav_ui'
+    MOBILE_UA = re.compile(r'Mobi|Android|iPhone|iPad|iPod', re.I)
+
+    def ui_choice():
+        asked = request.args.get('ui')
+        if asked in {'mobile', 'desktop'}:
+            return asked, True
+        saved = request.cookies.get(UI_COOKIE)
+        if saved in {'mobile', 'desktop'}:
+            return saved, False
+        if request.args.get('source') == 'pwa' or MOBILE_UA.search(request.headers.get('User-Agent', '')):
+            return 'mobile', False
+        return 'desktop', False
+
+    def ui_page(response, choice, remember):
+        response.headers['Vary'] = 'Cookie, User-Agent'
+        response.headers['Cache-Control'] = 'no-store'
+        if remember:
+            response.set_cookie(UI_COOKIE, choice, max_age=365*24*3600, path='/school-nav/', secure=request.is_secure,
+                                httponly=True, samesite='Lax')
+        return response
+
     @app.get('/upload')
     def index():
+        choice, remember = ui_choice()
+        if choice == 'desktop':
+            return ui_page(make_response(desktop_upload()), choice, remember)
         # Mobile-first upload, parse result and version comparison (docs/UI-DESIGN.md).
-        return send_file(ROOT/'backend/web/upload.html')
+        return ui_page(send_file(ROOT/'backend/web/upload.html'), choice, remember)
 
     @app.get('/upload/desktop')
     def desktop_upload():
-        # The earlier desktop preview (map, original steps, format admin link) stays available.
+        # The desktop preview (map, original steps, format admin link); also always reachable here.
         try:
             format_admin()
             can_manage_formats = True
@@ -808,7 +837,9 @@ def create_app(config=None):
 
     @app.get('/runs')
     def library_page():
-        return send_file(ROOT/'backend/web/library.html')
+        choice, remember = ui_choice()
+        page = 'library.html' if choice == 'mobile' else 'library-desktop.html'
+        return ui_page(send_file(ROOT/'backend/web'/page), choice, remember)
 
     @app.get('/version')
     def version_page():
@@ -822,7 +853,7 @@ def create_app(config=None):
     @app.get('/assets/<name>')
     @app.get('/<name>')
     def asset(name):
-        if name not in {'app.js','map.js','login.js','style.css','library.js','library.css','version.js','review.js','formats.js','formats.css','upload.js'} | PWA_FILES:
+        if name not in {'app.js','map.js','login.js','style.css','library.js','library.css','version.js','review.js','formats.js','formats.css','upload.js','library-desktop.js'} | PWA_FILES:
             return jsonify(error='not_found'),404
         if name == 'manifest.webmanifest':
             return send_file(ROOT/'backend/web'/name, mimetype='application/manifest+json')
