@@ -4,13 +4,13 @@
 // Before authorisation the server sends student counts only; nothing here asks for or shows student names.
 // Every PDF-origin string is inserted with textContent, never as HTML.
 const words={
-zh:{title:'上传路书',step_org:'1. 运输局 · 公司',step_vehicle:'2. 车型',step_file:'3. 选择路书 PDF',authority:'运输局',operator:'公司 / 承运商',
+zh:{title:'上传路书',step_org:'运输局 · 公司',step_vehicle:'选择车型',step_file:'选择路书 PDF',authority:'运输局',operator:'公司 / 承运商',
  vehicle:'车身类型',wheelchair:'轮椅配置',wc_no:'无',wc_yes:'有',wc_unknown:'未知',MINIVAN_short:'Mini van',MINIBUS_short:'Minibus',BIG_YELLOW_short:'Big Yellow',UNKNOWN_short:'未知',
  MINIVAN:'Mini van',MINIBUS:'Minibus',BIG_YELLOW:'Big Yellow',UNKNOWN:'未知车型',
- vehicle_hint:'作为这份 PDF 里每个 Run 的默认车型，解析后可逐个修改。',choose:'点这里选择 PDF',limits:'Voyago 或 BusPlanner 导出的文字版 PDF，不超过 5 MB、15 页',
- warning:'PDF 处理后删除，不长期保存。解析结果约 30 分钟内有效，只有按 Run 保存后才存入服务器。',parse:'上传并解析',context_retry:'重新加载',
+ vehicle_hint:'作为这份 PDF 里每个 Run 的默认车型，解析后可逐个修改。',choose:'选择 PDF',file_hint:'PDF 路书 · 自动拆成单独的 Run',no_file:'还没有选择文件',state_ready:'就绪',state_parsing:'解析中',state_error:'出错',state_rejected:'被拒绝',progress_leave:'返回我的路线（后台继续解析）',parsing_file:f=>`正在解析 ${f}`,b_upload:'上传中',b_queued:'排队中',b_parsing:'读取路书',b_mapping:'地图匹配',s_uploaded:'PDF 已上传',s_uploading:'正在上传 PDF…',s_queued:'排队等待处理…',s_parsing:'正在读取路书、拆分 Run…',s_split:(n,c)=>`已拆分 ${n} 个 Run（${c}）`,s_mapping:'正在核对站点坐标和道路…',flash_saved:r=>`${r} 已保存为草稿`,limits:'Voyago 或 BusPlanner 导出的文字版 PDF，不超过 5 MB、15 页',
+ warning:'PDF 处理后删除，不长期保存。解析结果约 30 分钟内有效，只有按 Run 保存后才存入服务器。',parse:'上传并解析 Run',context_retry:'重新加载',
  nav_routes:'线路',nav_upload:'上传',nav_account:'我的',privacy:'学生姓名不会显示在这里，每站只显示人数。',desktop:'电脑版详细预览',back:'返回',
- progress_hint:'请留在本页。解析完成前没有保存任何内容。',parsing_title:'正在解析',stage_upload:'上传文件',stage_queued:'排队等待处理',stage_parsing:'读取路书并匹配地图（可能需要一分钟）',
+ progress_hint:'解析结果约 30 分钟内有效，保存前不会存入服务器；离开后可从“我的路线”回到这里。',parsing_title:'正在解析',stage_upload:'上传文件',stage_queued:'排队等待处理',stage_parsing:'读取路书并匹配地图（可能需要一分钟）',
  retry:'重试',choose_other:'选择其他 PDF',new_upload:'上传另一份 PDF',kept_vehicle:v=>`已保留你的车型选择（${v}），可直接重试。`,
  fail_title:'无法解析这份 PDF',reject_title:'上传被拒绝',wait_title:'暂时无法处理',
  result_title:(route,n)=>`${route?`线路 ${route} · `:''}拆出 ${n} 个 Run`,generated:d=>`PDF 生成于 ${d}`,
@@ -34,13 +34,13 @@ zh:{title:'上传路书',step_org:'1. 运输局 · 公司',step_vehicle:'2. 车�
  no_runs:'没有识别到任何 Run。',parse_failed:'解析失败，请检查文件后重试。',parse_timeout:'处理超时，请稍后重试。',expired:'上次的解析结果已过期（约 30 分钟），请重新上传。',
  storage_disabled:'服务器尚未启用保存功能。',baseline_gone:'比较对象已不存在，请重新保存，系统会再次比较。',baseline_version_required:'请先查看差异再选择。',school_year_not_configured:'服务器还没有设置当前学年，请联系管理员。',
  error:'处理失败，请检查文件或重试。'},
-en:{title:'Upload route book',step_org:'1. Authority · company',step_vehicle:'2. Vehicle',step_file:'3. Route book PDF',authority:'Transportation authority',operator:'Company / operator',
+en:{title:'Upload route book',step_org:'Authority · company',step_vehicle:'Select vehicle type',step_file:'Choose route sheet PDF',authority:'Transportation authority',operator:'Company / operator',
  vehicle:'Body type',wheelchair:'Wheelchair',wc_no:'No',wc_yes:'Yes',wc_unknown:'Unknown',MINIVAN_short:'Mini van',MINIBUS_short:'Minibus',BIG_YELLOW_short:'Big Yellow',UNKNOWN_short:'Unknown',
  MINIVAN:'Mini van',MINIBUS:'Minibus',BIG_YELLOW:'Big Yellow',UNKNOWN:'Unknown vehicle',
- vehicle_hint:'Default for every run in this PDF; each run can be changed after parsing.',choose:'Tap to choose a PDF',limits:'Text-based Voyago or BusPlanner PDF, up to 5 MB and 15 pages',
- warning:'The PDF is deleted after processing. Results stay available for about 30 minutes; only runs you save are stored on the server.',parse:'Upload and parse',context_retry:'Reload',
+ vehicle_hint:'Default for every run in this PDF; each run can be changed after parsing.',choose:'Choose PDF',file_hint:'PDF route sheet · Splits into individual Runs automatically',no_file:'No file chosen yet',state_ready:'Ready',state_parsing:'Parsing',state_error:'Error',state_rejected:'Rejected',progress_leave:'Return to My Routes (parsing continues)',parsing_file:f=>`Parsing ${f}`,b_upload:'Uploading',b_queued:'Queued',b_parsing:'Reading',b_mapping:'Map matching',s_uploaded:'PDF uploaded',s_uploading:'Uploading PDF…',s_queued:'Waiting in queue…',s_parsing:'Reading the route sheet and splitting Runs…',s_split:(n,c)=>`Split ${n} Run${n===1?'':'s'} (${c})`,s_mapping:'Checking stop coordinates & street geometry…',flash_saved:r=>`${r} saved as a draft`,limits:'Text-based Voyago or BusPlanner PDF, up to 5 MB and 15 pages',
+ warning:'The PDF is deleted after processing. Results stay available for about 30 minutes; only runs you save are stored on the server.',parse:'Upload & Parse Runs',context_retry:'Reload',
  nav_routes:'Routes',nav_upload:'Upload',nav_account:'Account',privacy:'Student names are not shown here; each stop shows counts only.',desktop:'Detailed desktop preview',back:'Back',
- progress_hint:'Please stay on this page. Nothing is saved until parsing finishes.',parsing_title:'Parsing',stage_upload:'Upload file',stage_queued:'Waiting in queue',stage_parsing:'Reading the route book and matching the map (may take a minute)',
+ progress_hint:'Results stay available for about 30 minutes and are not stored until you save them; you can come back from My Routes.',parsing_title:'Parsing',stage_upload:'Upload file',stage_queued:'Waiting in queue',stage_parsing:'Reading the route book and matching the map (may take a minute)',
  retry:'Retry',choose_other:'Choose another PDF',new_upload:'Upload another PDF',kept_vehicle:v=>`Your vehicle choice (${v}) is kept; you can retry right away.`,
  fail_title:'Could not parse this PDF',reject_title:'Upload rejected',wait_title:'Cannot process right now',
  result_title:(route,n)=>`${route?`Route ${route} · `:''}${n} run${n===1?'':'s'} found`,generated:d=>`PDF generated ${d}`,
@@ -64,13 +64,13 @@ en:{title:'Upload route book',step_org:'1. Authority · company',step_vehicle:'2
  no_runs:'No runs were found.',parse_failed:'Parsing failed. Check the file and retry.',parse_timeout:'Processing timed out. Try again later.',expired:'The previous result expired (about 30 minutes). Please upload again.',
  storage_disabled:'Saving is not enabled on this server.',baseline_gone:'The version being compared no longer exists. Save again to compare once more.',baseline_version_required:'Review the differences before choosing.',school_year_not_configured:'The current school year is not set up on the server. Contact an administrator.',
  error:'Processing failed. Check the file or retry.'},
-fr:{title:'Importer une feuille de route',step_org:'1. Organisme · entreprise',step_vehicle:'2. Véhicule',step_file:'3. Feuille de route PDF',authority:'Organisme de transport',operator:'Entreprise / transporteur',
+fr:{title:'Importer une feuille de route',step_org:'Organisme · entreprise',step_vehicle:'Type de véhicule',step_file:'Feuille de route PDF',authority:'Organisme de transport',operator:'Entreprise / transporteur',
  vehicle:'Type de carrosserie',wheelchair:'Fauteuil roulant',wc_no:'Non',wc_yes:'Oui',wc_unknown:'Inconnu',MINIVAN_short:'Mini van',MINIBUS_short:'Minibus',BIG_YELLOW_short:'Big Yellow',UNKNOWN_short:'Inconnu',
  MINIVAN:'Mini van',MINIBUS:'Minibus',BIG_YELLOW:'Big Yellow',UNKNOWN:'Véhicule inconnu',
- vehicle_hint:'Valeur par défaut pour chaque trajet du PDF; modifiable par trajet après l’analyse.',choose:'Touchez pour choisir un PDF',limits:'PDF Voyago ou BusPlanner en mode texte, 5 Mo et 15 pages maximum',
+ vehicle_hint:'Valeur par défaut pour chaque trajet du PDF; modifiable par trajet après l’analyse.',choose:'Choisir un PDF',file_hint:'Feuille de route PDF · Découpée automatiquement en trajets',no_file:'Aucun fichier choisi',state_ready:'Prêt',state_parsing:'Analyse',state_error:'Erreur',state_rejected:'Refusé',progress_leave:'Retour à Mes trajets (l’analyse continue)',parsing_file:f=>`Analyse de ${f}`,b_upload:'Envoi',b_queued:'En attente',b_parsing:'Lecture',b_mapping:'Carte',s_uploaded:'PDF envoyé',s_uploading:'Envoi du PDF…',s_queued:'En file d’attente…',s_parsing:'Lecture de la feuille et découpage des trajets…',s_split:(n,c)=>`${n} trajet${n===1?'':'s'} trouvé${n===1?'':'s'} (${c})`,s_mapping:'Vérification des coordonnées des arrêts et des rues…',flash_saved:r=>`${r} enregistré comme brouillon`,limits:'PDF Voyago ou BusPlanner en mode texte, 5 Mo et 15 pages maximum',
  warning:'Le PDF est supprimé après traitement. Les résultats restent disponibles environ 30 minutes; seuls les trajets enregistrés sont conservés sur le serveur.',parse:'Importer et analyser',context_retry:'Recharger',
  nav_routes:'Trajets',nav_upload:'Importer',nav_account:'Compte',privacy:'Les noms des élèves ne sont pas affichés ici; chaque arrêt indique seulement un nombre.',desktop:'Aperçu détaillé (ordinateur)',back:'Retour',
- progress_hint:'Restez sur cette page. Rien n’est enregistré avant la fin de l’analyse.',parsing_title:'Analyse en cours',stage_upload:'Envoi du fichier',stage_queued:'En file d’attente',stage_parsing:'Lecture de la feuille et appariement à la carte (peut prendre une minute)',
+ progress_hint:'Les résultats restent disponibles environ 30 minutes et ne sont conservés qu’après l’enregistrement; vous pouvez revenir depuis Mes trajets.',parsing_title:'Analyse en cours',stage_upload:'Envoi du fichier',stage_queued:'En file d’attente',stage_parsing:'Lecture de la feuille et appariement à la carte (peut prendre une minute)',
  retry:'Réessayer',choose_other:'Choisir un autre PDF',new_upload:'Importer un autre PDF',kept_vehicle:v=>`Votre choix de véhicule (${v}) est conservé; vous pouvez réessayer tout de suite.`,
  fail_title:'Impossible d’analyser ce PDF',reject_title:'Import refusé',wait_title:'Traitement impossible pour le moment',
  result_title:(route,n)=>`${route?`Circuit ${route} · `:''}${n} trajet${n===1?'':'s'} trouvé${n===1?'':'s'}`,generated:d=>`PDF généré le ${d}`,
@@ -123,7 +123,7 @@ fr:{title:(n,k)=>({PENDING_EFFECTIVE:`Comparé à la version ${n}, approuvée et
 
 let lang='zh';
 try{const saved=localStorage.getItem('school-nav-lang');if(words[saved])lang=saved;}catch(e){}
-let data=null,currentJob=null,busy=false,statusKey='',statusError=false,orgContext=null,fileLabel='',uploadStarted=0,failure=null,stage='upload',pendingLeave=null;
+let jobStatus='',runsFound=null,data=null,currentJob=null,busy=false,statusKey='',statusError=false,orgContext=null,fileLabel='',uploadStarted=0,failure=null,stage='upload',pendingLeave=null;
 const $=s=>document.querySelector(s),W=()=>words[lang],D=()=>diffWords[lang];
 const t=k=>{const v=W()[k];return typeof v==='string'?v:W().error;};
 function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined&&text!==null)n.textContent=text;if(cls)n.className=cls;return n;}
@@ -135,8 +135,8 @@ const vehicleName=(body,wc)=>`${W()[body]||body}${wc===true?` · ♿ ${W().wc_ye
 const UPLOAD_KEY='school-nav-upload',UPLOAD_TTL=30*60*1000;
 function readUpload(){try{return JSON.parse(sessionStorage.getItem(UPLOAD_KEY)||'null');}catch(e){return null;}}
 function forgetUpload(){try{sessionStorage.removeItem(UPLOAD_KEY);}catch(e){}}
-function rememberUpload(){if(!data||!currentJob)return;try{sessionStorage.setItem(UPLOAD_KEY,JSON.stringify({id:currentJob.id,token:currentJob.token,created:uploadStarted,selected:0,file:fileLabel,
- runs:data.runs.map(r=>({vehicle:r.vehicle?.source==='run_override'?{body_group:r.vehicle.body_group,wheelchair_accessible:r.vehicle.wheelchair_accessible}:null,saved:r._saved||null,frozen:!!r._frozen,kept:r._state==='kept'}))}));}catch(e){}}
+function rememberUpload(){if(!currentJob)return;try{sessionStorage.setItem(UPLOAD_KEY,JSON.stringify({id:currentJob.id,token:currentJob.token,created:uploadStarted,selected:0,file:fileLabel,
+ runs:(data?.runs||[]).map(r=>({vehicle:r.vehicle?.source==='run_override'?{body_group:r.vehicle.body_group,wheelchair_accessible:r.vehicle.wheelchair_accessible}:null,saved:r._saved||null,frozen:!!r._frozen,kept:r._state==='kept'}))}));}catch(e){}}
 const versionLink=id=>'/school-nav/version?id='+encodeURIComponent(id)+'&from=upload';
 
 // ---- Organisation context
@@ -145,7 +145,8 @@ function fillOrg(){if(!orgContext)return;const a=$('#authority'),o=$('#operator'
  const ops=orgContext.operators.filter(x=>(x.authorities||[]).includes(a.value)),keep=o.value;o.replaceChildren();
  ops.forEach(x=>{const opt=el('option',x.name);opt.value=x.code;o.append(opt);});
  if(ops.some(x=>x.code===keep))o.value=keep;else if(ops.some(x=>x.code===orgContext.default_operator))o.value=orgContext.default_operator;
- const op=ops.find(x=>x.code===o.value);$('#org-line').textContent=[op?.name,a.value].filter(Boolean).join(' · ');}
+ const auth=orgContext.authorities.find(x=>x.code===a.value);$('#org-line').textContent=auth?.name||a.value;
+ $('#org-card').hidden=orgContext.authorities.length<2&&ops.length<2;}  // nothing to choose: shown in the header only
 $('#authority').onchange=fillOrg;$('#operator').onchange=fillOrg;
 async function loadOrgContext(){orgContext=null;$('#submit').disabled=true;$('#org-retry').hidden=true;if(!statusKey)status('context_loading');
  try{const res=await fetch('/school-nav/api/context');if(res.status===401)return toLogin();if(!res.ok)throw new Error();
@@ -157,16 +158,27 @@ $('#org-retry').onclick=loadOrgContext;
 
 // ---- File picker
 function showFile(){const f=$('#file').files[0];
- if(f){$('#file-name').textContent=f.name;$('#file-meta').textContent=`${(f.size/1024/1024).toFixed(f.size<1048576?2:1)} MB · ${t('choose_other')}`;$('.file-pick').classList.add('chosen');}
- else{$('#file-name').textContent=t('choose');$('#file-meta').textContent=t('limits');$('.file-pick').classList.remove('chosen');}}
+ $('#file-name').textContent=f?f.name:t('no_file');$('#file-meta').textContent=f?t('file_hint'):t('limits');
+ $('#file-button').textContent=t(f?'choose_other':'choose');$('.file-pick').classList.toggle('chosen',!!f);}
 $('#file').onchange=()=>{showFile();if(statusError)status('');};
 
 // ---- Phases: form → progress → results | failure
-function phase(name){$('#form').hidden=!(name==='form'||name==='failure');$('#progress').hidden=name!=='progress';$('#failure').hidden=name!=='failure';$('#results').hidden=name!=='results';
- if(name!=='failure')failure=null;}
-function renderProgress(){$('#progress-title').textContent=t('parsing_title');$('#progress-file').textContent=fileLabel;
- const order=['upload','queued','parsing'],at=order.indexOf(stage);
- document.querySelectorAll('#stages li').forEach((li,i)=>{li.textContent=t('stage_'+li.dataset.stage);li.className=i<at?'done':i===at?'current':'';if(i===at)li.setAttribute('aria-current','step');else li.removeAttribute('aria-current');});}
+// The design keeps the choices visible (read-only) while parsing; the header chips name the state.
+let shown='form';
+function phase(name){shown=name;$('#form').hidden=name==='results';$('#form').inert=name==='progress';$('#submit').hidden=name==='progress';
+ $('#progress').hidden=name!=='progress';$('#failure').hidden=name!=='failure';$('#results').hidden=name!=='results';
+ if(name!=='failure')failure=null;renderState();}
+function renderState(){const now=shown==='progress'?'parsing':shown==='failure'?(failure==='operator_mismatch'?'rejected':'error'):shown==='form'?'ready':'';
+ $('#state').hidden=!now;document.querySelectorAll('#state span').forEach(n=>n.classList.toggle('on',n.dataset.state===now));}
+// Real stages only (upload, queue, parse, map); the bar marks the stage, it is not a percentage estimate.
+function renderProgress(){const M=W(),order=['upload','queued','parsing','mapping'],at=Math.max(0,order.indexOf(stage));
+ $('#progress-title').textContent=fileLabel?M.parsing_file(fileLabel):t('parsing_title');$('#stage-badge').textContent=t('b_'+order[at]);
+ $('#stage-fill').style.width=`${[12,30,55,80][at]}%`;
+ const items=[];if(at===0)items.push([M.s_uploading,'current']);else items.push([M.s_uploaded,'done']);
+ if(at===1)items.push([M.s_queued,'current']);
+ if(at===2)items.push([M.s_parsing,'current']);
+ if(at===3){const codes=runsFound||[];items.push([M.s_split(codes.length,codes.join(', ')),'done'],[M.s_mapping,'current']);}
+ $('#stages').replaceChildren(...items.map(([text,cls])=>{const li=el('li',text,cls);if(cls==='current')li.setAttribute('aria-current','step');return li;}));}
 function renderFailure(){if(!failure)return;const code=failure;
  const rejected=code==='operator_mismatch',waiting=code==='queue_full'||code==='parse_timeout';
  $('#failure').classList.toggle('rejected',rejected);
@@ -174,7 +186,7 @@ function renderFailure(){if(!failure)return;const code=failure;
  $('#failure-text').textContent=t(Object.hasOwn(W(),code)?code:'error');
  const f=$('#form').elements;$('#failure-kept').textContent=W().kept_vehicle(vehicleName(f.vehicle_body_group.value,{true:true,false:false}[f.wheelchair_accessible.value]));
  $('#retry').hidden=rejected||!$('#file').files[0];}
-function fail(code){failure=code;phase('failure');renderFailure();$('#failure').scrollIntoView({block:'start'});}
+function fail(code){failure=code;phase('failure');forgetUpload();renderFailure();$('#failure').scrollIntoView({block:'start'});}
 
 async function submitUpload(){if(busy)return;const file=$('#file').files[0],f=$('#form').elements;
  if(!file){status('file_required',true);return;}if(file.size>5*1024*1024){status('file_too_large',true);return;}
@@ -183,17 +195,20 @@ async function submitUpload(){if(busy)return;const file=$('#file').files[0],f=$(
  try{const body=new FormData();body.append('file',file);for(const name of ['authority','operator','vehicle_body_group','wheelchair_accessible'])body.append(name,f[name].value);
   const res=await fetch('/school-nav/api/uploads',{method:'POST',body});if(res.status===401)return toLogin();
   const result=await res.json().catch(()=>({}));if(!res.ok)throw new Error(result.error);
-  currentJob={id:result.job_id,token:result.job_token};stage='queued';renderProgress();
-  for(let i=0;i<240;i++){await new Promise(r=>setTimeout(r,500));
-   const poll=await fetch(`/school-nav/api/jobs/${encodeURIComponent(result.job_id)}`,{headers:{'X-Job-Token':result.job_token},cache:'no-store'});
-   if(poll.status===401)return toLogin();const job=await poll.json().catch(()=>({}));if(!poll.ok)throw new Error(job.error);
-   if(job.status==='failed')throw new Error(job.result?.error);
-   if(job.status==='parsing'&&stage!=='parsing'){stage='parsing';renderProgress();}
-   if(job.result){data=job.result;if(!data.runs?.length)throw new Error('no_runs');data.runs.forEach(r=>{r._state=r.status==='parse_failed'?'failed':'checking';});
-    showResults();await Promise.all(data.runs.map(compareRun));return;}}
-  throw new Error('parse_timeout');
+  currentJob={id:result.job_id,token:result.job_token};stage='queued';runsFound=null;rememberUpload();renderProgress();
+  await waitForJob(currentJob);
  }catch(e){currentJob=null;data=null;fail(e.message||'error');}
  finally{busy=false;$('#submit').disabled=!orgContext;}}
+async function waitForJob(job){
+ for(let i=0;i<240;i++){await new Promise(r=>setTimeout(r,500));if(currentJob!==job)return;
+  const poll=await fetch(`/school-nav/api/jobs/${encodeURIComponent(job.id)}`,{headers:{'X-Job-Token':job.token},cache:'no-store'});
+  if(poll.status===401)return toLogin();const body=await poll.json().catch(()=>({}));if(!poll.ok)throw new Error(body.error);
+  if(body.status==='failed')throw new Error(body.result?.error);
+  if(body.runs_found)runsFound=body.runs_found;
+  if((body.status==='parsing'||body.status==='mapping')&&stage!==body.status){stage=body.status;renderProgress();}
+  if(body.result){data=body.result;if(!data.runs?.length)throw new Error('no_runs');data.runs.forEach(r=>{r._state=r.status==='parse_failed'?'failed':'checking';});
+   showResults();await Promise.all(data.runs.map(compareRun));return;}}
+ throw new Error('parse_timeout');}
 $('#form').onsubmit=e=>{e.preventDefault();submitUpload();};
 $('#retry').onclick=submitUpload;
 $('#choose-other').onclick=()=>{phase('form');$('#file').value='';showFile();$('#file').click();};
@@ -291,7 +306,9 @@ async function saveRun(r,decision,buttons,msg){if(!currentJob)return;buttons.for
   if(body.outcome==='NEEDS_DECISION'){r._state='changed';r._diff=body.differences;render();return;}
   if(body.outcome==='KEPT'&&body.content_state!=='DRAFT'){r._state='kept';r._diff=null;render();return;}
   r._saved=body.version_id;r._frozen=body.content_state==='FROZEN';r._diff=null;
-  r._state=r._frozen?'frozen':'saved';r._msg=body.outcome==='KEPT'?'saved_RESTORED':'saved_'+body.outcome;render();}
+  r._state=r._frozen?'frozen':'saved';r._msg=body.outcome==='KEPT'?'saved_RESTORED':'saved_'+body.outcome;
+  if(body.outcome==='CREATED')try{sessionStorage.setItem('school-nav-flash',JSON.stringify({kind:'saved',run:r.run,at:Date.now()}));}catch(e){}
+  render();}
  catch(e){msg.textContent=t(e.message&&Object.hasOwn(W(),e.message)?e.message:'save_failed');msg.className='inline-error';buttons.forEach(b=>b.disabled=false);}}
 
 async function compareRun(r){const job=currentJob;if(!job||r._state==='failed')return;
@@ -313,9 +330,14 @@ async function restoreUpload(){const saved=readUpload();if(!saved||data||busy)re
  if(!saved.id||!saved.token||!(Date.now()-saved.created<UPLOAD_TTL)){forgetUpload();status('expired',true);return;}
  try{const res=await fetch(`/school-nav/api/jobs/${encodeURIComponent(saved.id)}`,{headers:{'X-Job-Token':saved.token},cache:'no-store'});
   if(res.status===401)return toLogin();const job=await res.json().catch(()=>({}));
-  if(!res.ok||!job.result?.runs)throw new Error(res.status===410||res.status===404?'expired':'error');
+  if(!res.ok)throw new Error(res.status===410||res.status===404?'expired':'error');
+  if(job.status==='failed'){forgetUpload();fileLabel=saved.file||'';fail(job.result?.error||'error');return;}
   if(data||busy)return;  // a new upload started meanwhile
-  currentJob={id:saved.id,token:saved.token};uploadStarted=saved.created;fileLabel=saved.file||'';data=job.result;
+  currentJob={id:saved.id,token:saved.token};uploadStarted=saved.created;fileLabel=saved.file||'';
+  if(!job.result?.runs){  // still parsing: show the progress and keep waiting
+   busy=true;stage=job.status==='queued'?'queued':job.status||'parsing';runsFound=job.runs_found||null;phase('progress');renderProgress();
+   try{await waitForJob(currentJob);}catch(e){currentJob=null;data=null;fail(e.message||'error');}finally{busy=false;$('#submit').disabled=!orgContext;}return;}
+  data=job.result;
   data.runs.forEach((r,i)=>{const s=(saved.runs||[])[i]||{};
    if(s.vehicle&&r.vehicle)Object.assign(r.vehicle,s.vehicle,{source:'run_override'});
    if(r.status==='parse_failed')r._state='failed';
@@ -335,14 +357,11 @@ $('#leave-stay').onclick=closeLeave;
 $('#leave-go').onclick=()=>{const go=pendingLeave;closeLeave();if(go)go();};
 leave.addEventListener('click',e=>{if(e.target===leave)closeLeave();});
 document.querySelectorAll('a[data-leave]').forEach(a=>a.addEventListener('click',e=>{if(!unsavedCount())return;e.preventDefault();askLeave(()=>{location.href=a.href;});}));
-window.addEventListener('beforeunload',e=>{if(busy){e.preventDefault();e.returnValue='';}});
 
 // ---- Language
 function applyLanguage(){document.documentElement.lang=lang==='zh'?'zh-CN':lang;document.title=`${t('title')} · ${lang==='zh'?'校车导航':lang==='fr'?'Navigation scolaire':'School bus navigation'}`;
  for(const n of document.querySelectorAll('[data-i18n]')){const v=W()[n.dataset.i18n];if(typeof v==='string')n.textContent=v;}
  $('#back').setAttribute('aria-label',t('back'));showFile();if(statusKey)status(statusKey,statusError);
- if(!$('#progress').hidden)renderProgress();if(failure)renderFailure();render();}
-$('#language').value=lang;
-$('#language').onchange=e=>{lang=e.target.value;try{localStorage.setItem('school-nav-lang',lang);}catch(err){}applyLanguage();};
+ if(!$('#progress').hidden)renderProgress();if(failure)renderFailure();renderState();render();}
 
-applyLanguage();loadOrgContext();restoreUpload();
+phase('form');applyLanguage();loadOrgContext();restoreUpload();

@@ -406,6 +406,9 @@ def create_app(config=None):
                             run['vehicle'] = dict(body_group=preferences['vehicle_body_group'],
                                                   wheelchair_accessible=preferences['wheelchair_accessible'],
                                                   source='upload_default', pdf_body_group=None)
+                        # Progress for the page: the Run codes found so far (no student data), then the map step.
+                        with lock:
+                            jobs[job_id].update(status='mapping', runs_found=[r.get('run') for r in result.get('runs', [])])
                         result = map_preview(result, authority, operator, owner, Path(temp))
         except subprocess.TimeoutExpired:
             result = dict(status='failed', error='parse_timeout')
@@ -463,7 +466,7 @@ def create_app(config=None):
             now = time.monotonic()
             stale = [key for key,value in jobs.items()
                      if now-value['created']>app.config['JOB_TTL']
-                     and value['status'] not in {'queued','parsing'}]
+                     and value['status'] not in {'queued','parsing','mapping'}]
             for key in stale:
                 del jobs[key]
             if len(jobs)>=app.config['MAX_JOBS']:
@@ -485,7 +488,8 @@ def create_app(config=None):
             if time.monotonic()-current['created']>app.config['JOB_TTL']:
                 return jsonify(error='expired'),410
             # Before display is authorised, the browser gets counts per stop, never student names (PRD 11).
-            return jsonify(status=current['status'], result=redact_result(current.get('result')))
+            return jsonify(status=current['status'], runs_found=current.get('runs_found'),
+                           result=redact_result(current.get('result')))
 
     # --- Persistence: per-Run save, accessible Run library, saved versions ---
 

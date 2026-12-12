@@ -29,6 +29,7 @@ const PHONE={viewport:{width:390,height:844},deviceScaleFactor:shots?2:1,hasTouc
   await page.click('label.chip:has(input[value="MINIBUS"])');
   await page.setInputFiles('#file',notPdf);assert.equal((await page.textContent('#file-name')).trim(),'not-a-pdf.pdf');
   await page.click('#submit');await page.waitForSelector('#failure:not([hidden])');
+  assert.equal((await page.textContent('#state .on')).trim(),'出错');
   assert.equal((await page.textContent('#failure-title')).trim(),'无法解析这份 PDF');
   assert.equal((await page.textContent('#failure-text')).trim(),'请选择 PDF 文件。');
   assert.match(await page.textContent('#failure-kept'),/Minibus/);assert.ok(await page.isVisible('#retry'));
@@ -37,7 +38,7 @@ const PHONE={viewport:{width:390,height:844},deviceScaleFactor:shots?2:1,hasTouc
   // The real sample: every Run gets a card; student names never reach the page.
   await page.click('label.chip:has(input[value="BIG_YELLOW"])');
   await page.setInputFiles('#file',pdf);await page.click('#submit');
-  await page.waitForSelector('#progress:not([hidden])');
+  await page.waitForSelector('#progress:not([hidden])');assert.equal((await page.textContent('#state .on')).trim(),'解析中');
   await page.waitForSelector('.upload-run[data-state="new"]',{timeout:30000});
   await page.waitForFunction(()=>!document.querySelector('.upload-run[data-state="checking"]'));
   const runs=await page.$$eval('.upload-run',c=>c.length);assert.ok(runs>=2,'the sample has several runs');
@@ -68,9 +69,23 @@ const PHONE={viewport:{width:390,height:844},deviceScaleFactor:shots?2:1,hasTouc
   await shot(page,'5-leave-warning.png');
   await page.click('#leave-stay');assert.ok(!(await page.$('#leave[open]')));assert.match(page.url(),/\/upload$/);
 
-  // English labels.
-  await page.selectOption('#language','en');assert.match(await page.textContent('#result-title'),/runs found/);
-  assert.match(await page.textContent('.upload-run >> nth=0'),/Draft saved/);await page.selectOption('#language','zh');
+  // My routes: grouped by route, the save is announced, the unsaved upload links back.
+  await page.goto(`${base}/runs`);await page.waitForSelector('.route-group');
+  assert.match(await page.textContent('#flash'),/SYN\.001 已保存为草稿/);
+  assert.match(await page.textContent('#upload-banner'),/还有 Run 未保存/);
+  assert.equal(await page.$$eval('.route-group',g=>g.length),1);
+  assert.match(await page.textContent('.group-head'),/线路 V00 · Big Yellow/);assert.match(await page.textContent('.group-head'),/1 个 Run/);
+  assert.equal(await page.getAttribute('.group-head','aria-expanded'),'true','a single route opens by itself');
+  assert.match(await page.textContent('.run-card'),/SYN\.001/);assert.match(await page.textContent('.run-card .run-route'),/线路 V00/);
+  await shot(page,'6-my-routes.png');
+  await page.click('.group-head');assert.equal(await page.getAttribute('.group-head','aria-expanded'),'false');assert.ok(await page.isHidden('.run-card'));
+  await page.click('.group-head');
+  // English labels (language chips on My routes; the upload page follows).
+  await page.click('#language button[data-lang="en"]');assert.match(await page.textContent('.group-head'),/Route V00/);
+  await page.click('#upload-banner');await page.waitForSelector('.upload-run[data-state="saved"]');
+  assert.match(await page.textContent('#result-title'),/runs found/);
+  await page.evaluate(()=>localStorage.setItem('school-nav-lang','zh'));await page.reload();await page.waitForSelector('.upload-run[data-state="saved"]');
+  await page.waitForFunction(()=>!document.querySelector('.upload-run[data-state="checking"]'));
 
   // An update of a route in use: the differences, then keep or update (fixture for the first comparison only).
   // The second Run was never saved above, so on the real server it has no baseline at all.
@@ -95,6 +110,16 @@ const PHONE={viewport:{width:390,height:844},deviceScaleFactor:shots?2:1,hasTouc
   assert.deepEqual(decisions,[['UPDATE','v1'],[null,null]]);
   await diff.close();
 
+  // Parsing progress shows the real stage: Runs found, then map matching (job status held for the check).
+  const slow=await open();
+  await slow.route(/\/api\/jobs\/[^/]+$/,route=>route.request().method()==='GET'?route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({status:'mapping',runs_found:['SYN.001','SYN.101'],result:null})}):route.continue());
+  await slow.goto(`${base}/upload`);await slow.waitForSelector('#authority option',{state:'attached'});await slow.evaluate(()=>sessionStorage.clear());
+  await slow.setInputFiles('#file',pdf);await slow.click('#submit');await slow.waitForFunction(()=>document.querySelector('#stage-badge')?.textContent==='地图匹配');
+  const stages=await slow.textContent('#stages');assert.match(stages,/已拆分 2 个 Run（SYN\.001, SYN\.101）/);assert.match(stages,/正在核对站点坐标和道路/);
+  assert.equal((await slow.textContent('#progress-leave')).trim(),'返回我的路线（后台继续解析）');
+  await shot(slow,'2b-parsing.png');
+  await slow.click('#progress-leave');await slow.waitForSelector('#upload-banner:not([hidden])');assert.match(await slow.textContent('#upload-banner'),/正在后台解析/);
+  await slow.close();
   // An identical approved version: open it as approved, nothing to save.
   const same=await open();
   await same.route('**/runs/*/compare',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({outcome:'REUSED_FROZEN',version_id:'v1',content_state:'FROZEN',lifecycle_state:'ACTIVE'})}));
