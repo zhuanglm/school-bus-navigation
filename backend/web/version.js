@@ -17,7 +17,7 @@ const id=new URLSearchParams(location.search).get('id')||'';
 const fromUpload=(()=>{if(new URLSearchParams(location.search).get('from')!=='upload')return false;
  try{const u=JSON.parse(sessionStorage.getItem('school-nav-upload')||'null');return !!u&&Date.now()-u.created<30*60*1000&&u;}catch(e){return false;}})();
 // Back to the page the upload was made on: the mobile upload page, or the desktop preview.
-if(fromUpload){$('#back').href=fromUpload.page==='desktop'?'/school-nav/upload/desktop':'/school-nav/upload';$('#back').removeAttribute('data-i18n');}
+if(fromUpload){$('#back').href=fromUpload.page==='desktop'?'/school-nav/upload?ui=desktop':'/school-nav/upload?ui=mobile';$('#back').removeAttribute('data-i18n');}
 let lang='zh',view=null,idemKey=null,statusKey='loading';
 function node(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
 function setStatus(key,error){statusKey=key;$('#status').textContent=key?w()[key]:'';$('#status').className=error?'error':'';}

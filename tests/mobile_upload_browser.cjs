@@ -13,7 +13,8 @@ const fixture={outcome:'NEEDS_DECISION',version_id:null,differences:{baseline:'A
  stops:[{status:'same',changes:[],old:{seq:1,name:'MAIN AT FIRST',time:'7:00 AM',students:summary(0,0)},new:{seq:1,name:'MAIN AT FIRST',time:'7:00 AM',students:summary(0,0)}},
         {status:'changed',changes:['time','students'],old:{seq:2,name:'MAIN AT SECOND',time:'7:05 AM',students:summary(1,1)},new:{seq:2,name:'MAIN AT SECOND',time:'7:09 AM',students:summary(2,2)}},
         {status:'added',changes:[],old:null,new:{seq:3,name:'MAIN AT THIRD',time:'7:12 AM',students:summary(0,0)}}]}};
-const PHONE={viewport:{width:390,height:844},deviceScaleFactor:shots?2:1,hasTouch:true,isMobile:true};
+// A phone user agent: /upload and /runs serve the mobile pages to phones (desktop pages otherwise).
+const PHONE={userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',viewport:{width:390,height:844},deviceScaleFactor:shots?2:1,hasTouch:true,isMobile:true};
 (async()=>{
  const browser=await chromium.launch();const errors=[];
  const open=async()=>{const p=await browser.newPage(PHONE);p.on('pageerror',e=>errors.push(e.message));return p;};
@@ -62,7 +63,7 @@ const PHONE={viewport:{width:390,height:844},deviceScaleFactor:shots?2:1,hasTouc
   assert.match(await page.textContent('.upload-run >> nth=0'),/已保存为草稿/);
   const href=await page.getAttribute('.upload-run >> nth=0 >> a','href');assert.match(href,/from=upload/);
   await page.click('.upload-run >> nth=0 >> a');await page.waitForURL(/\/version\?/);await page.waitForSelector('#back');
-  assert.equal((await page.textContent('#back')).trim(),'← 返回本次上传');assert.equal(await page.getAttribute('#back','href'),'/school-nav/upload');
+  assert.equal((await page.textContent('#back')).trim(),'← 返回本次上传');assert.equal(await page.getAttribute('#back','href'),'/school-nav/upload?ui=mobile');
   await page.click('#back');await page.waitForSelector('.upload-run[data-state="saved"]',{timeout:20000});
   await page.waitForFunction(()=>!document.querySelector('.upload-run[data-state="checking"]'));
   assert.equal(await page.$$eval('.upload-run',c=>c.length),runs,'all runs of the upload are back');
@@ -73,7 +74,7 @@ const PHONE={viewport:{width:390,height:844},deviceScaleFactor:shots?2:1,hasTouc
   await page.click('.bottom-nav a >> nth=0');await page.waitForSelector('#leave[open]');
   assert.match(await page.textContent('#leave-text'),new RegExp(`有 ${runs-1} 个 Run 还没保存`));
   await shot(page,'5-leave-warning.png');
-  await page.click('#leave-stay');assert.ok(!(await page.$('#leave[open]')));assert.match(page.url(),/\/upload$/);
+  await page.click('#leave-stay');assert.ok(!(await page.$('#leave[open]')));assert.match(page.url(),/\/upload(\?ui=mobile)?$/);
 
   // My routes: grouped by route, the save is announced, the unsaved upload links back.
   await page.goto(`${base}/runs`);await page.waitForSelector('.route-group');
