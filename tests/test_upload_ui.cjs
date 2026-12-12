@@ -21,9 +21,18 @@ function harness(fetcher){
  const elements={};for(const id of ['authority','operator','vehicle-body','wheelchair','language'])elements[id]=new Element('select');
  for(const id of ['form','status','submit','org-retry','org-select','authority-name','operator-name','results','summary','runs','details','logout','file'])elements[id]=new Element(id==='form'?'form':'div');
  elements.form.elements={authority:elements.authority,operator:elements.operator,vehicle_body_group:elements['vehicle-body'],wheelchair_accessible:elements.wheelchair};
- elements.file.files=[{name:'synthetic.pdf',size:100}];elements['vehicle-body'].value='BIG_YELLOW';elements.wheelchair.value='false';
+ elements.file.files=[{name:'synthetic.pdf',size:9,bytes:Buffer.from('%PDF-test')}];elements['vehicle-body'].value='BIG_YELLOW';elements.wheelchair.value='false';
  class Form{constructor(){this.fields=new Map();}append(k,v){this.fields.set(k,v);}get(k){return this.fields.get(k);}}
- const sandbox={console,crypto:require("node:crypto").webcrypto,document:{createElement:tag=>new Element(tag),querySelector:s=>elements[s.slice(1)],querySelectorAll:()=>[],documentElement:{}},window:{routeMap:()=>new Element('map'),routeStudentSummary:()=>new Element('student')},location:{href:''},fetch:fetcher,FormData:Form,setTimeout:fn=>queueMicrotask(fn)};
+ class Reader{
+  constructor(){this.readyState=0;}
+  readAsArrayBuffer(file){
+   this.readyState=1;file.reads=(file.reads||0)+1;
+   const unavailable=file.unavailable,bytes=file.bytes||Buffer.from('%PDF-test');
+   queueMicrotask(()=>{if(this.readyState!==1)return;this.readyState=2;if(unavailable){this.onerror();return;}this.result=Uint8Array.from(bytes).buffer;this.onload();});
+  }
+  abort(){this.readyState=2;this.onabort();}
+ }
+ const sandbox={Blob,FileReader:Reader,console,crypto:require("node:crypto").webcrypto,document:{createElement:tag=>new Element(tag),querySelector:s=>elements[s.slice(1)],querySelectorAll:()=>[],documentElement:{}},window:{routeMap:()=>new Element('map'),routeStudentSummary:()=>new Element('student')},location:{href:''},fetch:fetcher,FormData:Form,setTimeout:fn=>queueMicrotask(fn)};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../backend/web/app.js'),'utf8'),sandbox);
  return {elements,sandbox};
 }
@@ -67,4 +76,27 @@ function harness(fetcher){
  const expiredPoll=harness(async url=>url==='/school-nav/api/context'?response(200,contextData):url==='/school-nav/api/uploads'?response(202,{job_id:'test-job',job_token:'test-token'}):response(401,{error:'authentication_required'}));
  await settled();await expiredPoll.elements.form.onsubmit({preventDefault(){}});assert.equal(expiredPoll.sandbox.location.href,'/school-nav/login');
  console.log('PASS: expired sessions redirect at both context loading and job polling');
+ // A cloud handle is readable only during the file-selection event, not when the user later submits.
+ let cloudBody,uploads=0;
+ const cloud=harness(async(url,options)=>{
+  if(url==='/school-nav/api/context')return response(200,contextData);
+  if(url==='/school-nav/api/uploads'){uploads++;cloudBody=options.body;return response(503,{error:'queue_full'});}
+  throw new Error('unexpected request');
+ });
+ await settled();const providerFile=cloud.elements.file.files[0];
+ cloud.elements.file.onchange();assert.equal(providerFile.reads,1,'cloud read must start synchronously on change');
+ providerFile.unavailable=true; // provider handle expires before submit
+ await settled();await cloud.elements.form.onsubmit({preventDefault(){}});
+ assert.equal(uploads,1);assert.notEqual(cloudBody.get('file'),providerFile);
+ assert.equal(await cloudBody.get('file').text(),'%PDF-test');
+ await cloud.elements.form.onsubmit({preventDefault(){}});assert.equal(uploads,2);assert.equal(providerFile.reads,1,'retry reuses captured bytes');
+ const bad={name:'cloud.pdf',size:9,unavailable:true};cloud.elements.file.files=[bad];cloud.elements.file.onchange();await settled();
+ await cloud.elements.form.onsubmit({preventDefault(){}});assert.equal(uploads,2);
+ assert(cloud.elements.status.textContent.includes('无法读取'));assert(cloud.elements.status.textContent.includes('下载'));assert.equal(cloud.elements.file.disabled,false);
+ const empty={name:'empty.pdf',size:0,bytes:Buffer.alloc(0)};cloud.elements.file.files=[empty];cloud.elements.file.onchange();await settled();
+ await cloud.elements.form.onsubmit({preventDefault(){}});assert.equal(uploads,2);assert(cloud.elements.status.textContent.includes('无法读取'));
+ const stale={name:'stale.pdf',size:1,bytes:Buffer.alloc(5*1024*1024+1)};cloud.elements.file.files=[stale];cloud.elements.file.onchange();await settled();
+ await cloud.elements.form.onsubmit({preventDefault(){}});assert.equal(uploads,2);assert(cloud.elements.status.textContent.includes('5 MB'));
+ console.log('PASS: cloud file read starts on selection, uploads captured bytes after handle expires, retries reuse bytes, and unreadable/empty/oversized reads never upload');
+
 })().catch(error=>{console.error(error);process.exitCode=1;});
