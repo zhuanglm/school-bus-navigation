@@ -167,7 +167,7 @@ def create_app(config=None):
                 return jsonify(error='account_disabled'), 403
             g.login = app.config['UPLOAD_USER']
             return None
-        if request.endpoint in {'index', 'asset', 'library_page', 'version_page', 'formats_page'}:
+        if request.endpoint in {'index', 'desktop_upload', 'asset', 'library_page', 'version_page', 'formats_page'}:
             return redirect('/school-nav/login')
         return jsonify(error='authentication_required'), 401
 
@@ -787,6 +787,12 @@ def create_app(config=None):
 
     @app.get('/upload')
     def index():
+        # Mobile-first upload, parse result and version comparison (docs/UI-DESIGN.md).
+        return send_file(ROOT/'backend/web/upload.html')
+
+    @app.get('/upload/desktop')
+    def desktop_upload():
+        # The earlier desktop preview (map, original steps, format admin link) stays available.
         try:
             format_admin()
             can_manage_formats = True
@@ -810,7 +816,7 @@ def create_app(config=None):
     @app.get('/assets/<name>')
     @app.get('/<name>')
     def asset(name):
-        if name not in {'app.js','map.js','login.js','style.css','library.js','library.css','version.js','review.js','formats.js','formats.css'} | PWA_FILES:
+        if name not in {'app.js','map.js','login.js','style.css','library.js','library.css','version.js','review.js','formats.js','formats.css','upload.js'} | PWA_FILES:
             return jsonify(error='not_found'),404
         if name == 'manifest.webmanifest':
             return send_file(ROOT/'backend/web'/name, mimetype='application/manifest+json')

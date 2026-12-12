@@ -8,7 +8,7 @@ const [base,pdf]=process.argv.slice(2);
  const browser=await chromium.launch();const page=await browser.newPage({viewport:{width:1280,height:900}});
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  try{
-  await page.goto(`${base}/upload`);await page.waitForSelector('#authority option',{state:'attached'});
+  await page.goto(`${base}/upload/desktop`);await page.waitForSelector('#authority option',{state:'attached'});
   await page.setInputFiles('#file',pdf);await page.click('#submit');
   await page.waitForSelector('.run-save button',{timeout:20000});
   const runs=await page.$$eval('#runs button',b=>b.length);assert.ok(runs>=2,'the sample has several runs');
@@ -37,11 +37,11 @@ const [base,pdf]=process.argv.slice(2);
   const other=await browser.newPage();await other.goto(`${base}${href.replace('/school-nav','')}`);await other.waitForSelector('#map svg');
   assert.equal((await other.textContent('#back')).trim(),'← 已保存 Run','a copied link in another tab has no upload to return to');await other.close();
   // An expired record says so once and is cleared.
-  await page.goto(`${base}/upload`);await page.waitForSelector('#runs button');
+  await page.goto(`${base}/upload/desktop`);await page.waitForSelector('#runs button');
   await page.evaluate(()=>{const u=JSON.parse(sessionStorage.getItem('school-nav-upload'));u.created-=31*60*1000;sessionStorage.setItem('school-nav-upload',JSON.stringify(u));});
   await page.goto(`${base}/version?id=${id}&from=upload`);await page.waitForSelector('#map svg');
   assert.equal((await page.textContent('#back')).trim(),'← 已保存 Run','no way back to an expired upload');
-  await page.goto(`${base}/upload`);await page.waitForFunction(()=>/结果已过期/.test(document.querySelector('#status').textContent));
+  await page.goto(`${base}/upload/desktop`);await page.waitForFunction(()=>/结果已过期/.test(document.querySelector('#status').textContent));
   assert.ok(await page.isHidden('#results'));
   assert.equal(await page.evaluate(()=>sessionStorage.getItem('school-nav-upload')),null);
   assert.deepEqual(errors,[]);

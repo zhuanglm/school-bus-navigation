@@ -339,6 +339,7 @@ class SignInTest(StorageCase, unittest.TestCase):
     def test_format_navigation_is_hidden_for_google_user_and_unique_for_admin(self):
         self.register()
         self.assertNotIn(b'id="formats-link"', self.get('/upload').data)
+        self.assertNotIn(b'id="formats-link"', self.get('/upload/desktop').data)
         self.assertEqual(self.get('/formats').status_code, 403)
         self.assertEqual(self.get('/api/formats').status_code, 403)
         admin = self.app.test_client()
@@ -346,7 +347,8 @@ class SignInTest(StorageCase, unittest.TestCase):
         csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data).group(1).decode()
         self.assertEqual(self.post('/login', admin, data={'csrf': csrf, 'username': 'raymond',
                                                        'password': PASSWORD}).status_code, 303)
-        self.assertEqual(self.get('/upload', admin).data.count(b'id="formats-link"'), 1)
+        self.assertEqual(self.get('/upload/desktop', admin).data.count(b'id="formats-link"'), 1)
+        self.assertNotIn(b'id="formats-link"', self.get('/upload', admin).data)  # mobile driver flow: no format admin
         self.assertEqual(self.get('/formats', admin).status_code, 200)
 
     def test_canonical_pages_and_legacy_links(self):
@@ -361,15 +363,18 @@ class SignInTest(StorageCase, unittest.TestCase):
         self.assertEqual(self.post('/upload/login').status_code, 307)
         self.assertEqual(self.get('/upload/https://evil.test').status_code, 404)
         self.assertEqual(self.get('/runs').headers['Location'], '/school-nav/login')
+        self.assertEqual(self.get('/upload/desktop').headers['Location'], '/school-nav/login')
         self.assertEqual(self.get('/assets/style.css').status_code, 200)
         login = self.get('/login').data
         self.assertIn(b'/school-nav/auth/google/start', login)
         self.assertIn(b'action="/school-nav/login"', login)
         self.register()
-        for path in ('/runs', '/upload'):
+        for path in ('/runs', '/upload', '/upload/desktop'):
             self.assertEqual(self.get(path).status_code, 200)
         self.assertIn(b'href="/school-nav/runs"', self.get('/upload').data)
-        self.assertIn(b'/school-nav/assets/app.js', self.get('/upload').data)
+        self.assertIn(b'/school-nav/assets/upload.js', self.get('/upload').data)
+        self.assertIn(b'/school-nav/assets/app.js', self.get('/upload/desktop').data)
+        self.assertEqual(self.get('/assets/upload.js').status_code, 200)
 
     def test_preexisting_legacy_google_callback_uses_original_redirect_uri(self):
         q = self.start()

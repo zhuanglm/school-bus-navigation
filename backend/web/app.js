@@ -13,7 +13,7 @@ function status(key,error=false){statusKey=key;$('#status').textContent=t(key);$
 const UPLOAD_KEY='school-nav-upload',UPLOAD_TTL=30*60*1000;let uploadStarted=0;
 function readUpload(){try{return JSON.parse(sessionStorage.getItem(UPLOAD_KEY)||'null');}catch(e){return null;}}
 function forgetUpload(){try{sessionStorage.removeItem(UPLOAD_KEY);}catch(e){}}
-function rememberUpload(){if(!data||!currentJob)return;try{sessionStorage.setItem(UPLOAD_KEY,JSON.stringify({id:currentJob.id,token:currentJob.token,created:uploadStarted,selected,
+function rememberUpload(){if(!data||!currentJob)return;try{sessionStorage.setItem(UPLOAD_KEY,JSON.stringify({id:currentJob.id,token:currentJob.token,created:uploadStarted,selected,page:'desktop',
  runs:data.runs.map(r=>({vehicle:r.vehicle?.source==='run_override'?{body_group:r.vehicle.body_group,wheelchair_accessible:r.vehicle.wheelchair_accessible}:null,saved:r._saved||null,frozen:!!r._frozen,kept:r._saveMsg==='kept'}))}));}catch(e){}}
 const versionLink=id=>'/school-nav/version?id='+encodeURIComponent(id)+'&from=upload';
 function table(head,rows){const wrap=el('div',undefined,'table-wrap'),tab=el('table'),tr=el('tr');head.forEach(h=>tr.append(el('th',h)));const thead=el('thead');thead.append(tr);tab.append(thead);const body=el('tbody');rows.forEach(values=>{const row=el('tr');values.forEach(v=>row.append(el('td',v??'—')));body.append(row);});tab.append(body);wrap.append(tab);return wrap;}

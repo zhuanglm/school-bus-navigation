@@ -1,8 +1,9 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const handlers={},deleted=[],writes=[];
+const current=fs.readFileSync('backend/web/sw.js','utf8').match(/CACHE_PREFIX\+'([^']+)'/)[1];
 const context={URL, self:{location:{origin:'https://example.test'},addEventListener:(event,fn)=>handlers[event]=fn,clients:{claim:async()=>{}},skipWaiting:async()=>{}},
- caches:{keys:async()=>['school-nav-shell-old','school-nav-shell-20261211-1','shuttle-cache'],delete:async key=>{deleted.push(key);},open:async name=>({addAll:async urls=>writes.push(...urls)}),match:async()=>({offline:true})},fetch:async req=>({network:req.url})};
+ caches:{keys:async()=>['school-nav-shell-old','school-nav-shell-'+current,'shuttle-cache'],delete:async key=>{deleted.push(key);},open:async name=>({addAll:async urls=>writes.push(...urls)}),match:async()=>({offline:true})},fetch:async req=>({network:req.url})};
 vm.runInNewContext(fs.readFileSync('backend/web/sw.js','utf8'),context);
 (async()=>{
  let pending;handlers.activate({waitUntil:p=>pending=p});await pending;

@@ -78,3 +78,5 @@ function offerInstall(){if(window.schoolNavInstall&&!standalone)$('#install').hi
 document.addEventListener('school-nav-installable',offerInstall);offerInstall();
 $('#install').onclick=async()=>{const p=window.schoolNavInstall;if(!p)return;p.prompt();try{await p.userChoice;}catch(e){}window.schoolNavInstall=null;$('#install').hidden=true;};
 render();load();loadMe();
+// Other pages' bottom navigation opens the Account sheet with /runs#account.
+if(location.hash==='#account'){history.replaceState(null,'',location.pathname+location.search);$('#account-open').click();}
