@@ -116,9 +116,12 @@ const PHONE={viewport:{width:390,height:844},deviceScaleFactor:shots?2:1,hasTouc
   await slow.goto(`${base}/upload`);await slow.waitForSelector('#authority option',{state:'attached'});await slow.evaluate(()=>sessionStorage.clear());
   await slow.setInputFiles('#file',pdf);await slow.click('#submit');await slow.waitForFunction(()=>document.querySelector('#stage-badge')?.textContent==='地图匹配');
   const stages=await slow.textContent('#stages');assert.match(stages,/已拆分 2 个 Run（SYN\.001, SYN\.101）/);assert.match(stages,/正在核对站点坐标和道路/);
-  assert.equal((await slow.textContent('#progress-leave')).trim(),'返回我的路线（后台继续解析）');
+  assert.equal((await slow.textContent('#progress-leave')).trim(),'返回线路列表');
   await shot(slow,'2b-parsing.png');
-  await slow.click('#progress-leave');await slow.waitForSelector('#upload-banner:not([hidden])');assert.match(await slow.textContent('#upload-banner'),/正在后台解析/);
+  await slow.click('#progress-leave');await slow.waitForSelector('#upload-banner:not([hidden])');assert.match(await slow.textContent('#upload-banner'),/正在后台解析/);assert.match(await slow.textContent('#upload-banner'),/继续本次上传/);
+  await slow.unroute(/\/api\/jobs\/[^/]+$/);
+  await slow.evaluate(()=>{const u=JSON.parse(sessionStorage.getItem('school-nav-upload'));u.id='gone';sessionStorage.setItem('school-nav-upload',JSON.stringify(u));});
+  await slow.reload();await slow.waitForFunction(()=>/结果已过期/.test(document.querySelector('#upload-banner').textContent));
   await slow.close();
   // An identical approved version: open it as approved, nothing to save.
   const same=await open();
@@ -131,6 +134,8 @@ const PHONE={viewport:{width:390,height:844},deviceScaleFactor:shots?2:1,hasTouc
 
   // An expired upload says so once and is cleared.
   await page.evaluate(()=>{const u=JSON.parse(sessionStorage.getItem('school-nav-upload'));u.created-=31*60*1000;sessionStorage.setItem('school-nav-upload',JSON.stringify(u));});
+  await page.goto(`${base}/runs`);await page.waitForSelector('#upload-banner:not([hidden])');
+  assert.match(await page.textContent('#upload-banner'),/结果已过期，请重新上传/);
   await page.goto(`${base}/upload`);await page.waitForFunction(()=>/已过期/.test(document.querySelector('#status').textContent));
   assert.ok(await page.isHidden('#results'));assert.ok(await page.isVisible('#form'));
   assert.equal(await page.evaluate(()=>sessionStorage.getItem('school-nav-upload')),null);
