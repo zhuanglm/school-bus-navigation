@@ -19,7 +19,12 @@ const PHONE={viewport:{width:390,height:844},deviceScaleFactor:shots?2:1,hasTouc
  const open=async()=>{const p=await browser.newPage(PHONE);p.on('pageerror',e=>errors.push(e.message));return p;};
  try{
   const page=await open();
-  await page.goto(`${base}/upload`);await page.waitForSelector('#authority option',{state:'attached'});
+  // Organisations fail to load once: the retry button is visible and works.
+  let contextFails=1;await page.route('**/api/context',route=>contextFails-->0?route.fulfill({status:500,body:'{}'}):route.continue());
+  await page.goto(`${base}/upload`);await page.waitForSelector('#org-retry',{state:'visible'});
+  assert.ok(await page.isVisible('#org-card'));assert.match(await page.textContent('#status'),/无法加载运输局和公司/);
+  await page.click('#org-retry');await page.waitForSelector('#authority option',{state:'attached'});
+  await page.waitForFunction(()=>document.querySelector('#org-card').hidden&&!document.querySelector('#submit').disabled);await page.unroute('**/api/context');
   assert.equal(await page.getAttribute('.bottom-nav a[aria-current="page"]','href'),'/school-nav/upload');
   assert.ok(await page.isChecked('input[name="vehicle_body_group"][value="BIG_YELLOW"]'));
   await shot(page,'1-upload-form.png');
@@ -114,7 +119,13 @@ const PHONE={viewport:{width:390,height:844},deviceScaleFactor:shots?2:1,hasTouc
   const slow=await open();
   await slow.route(/\/api\/jobs\/[^/]+$/,route=>route.request().method()==='GET'?route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({status:'mapping',runs_found:['SYN.001','SYN.101'],result:null})}):route.continue());
   await slow.goto(`${base}/upload`);await slow.waitForSelector('#authority option',{state:'attached'});await slow.evaluate(()=>sessionStorage.clear());
-  await slow.setInputFiles('#file',pdf);await slow.click('#submit');await slow.waitForFunction(()=>document.querySelector('#stage-badge')?.textContent==='地图匹配');
+  // Until the upload has a job id there is nothing to come back to: no way to leave yet.
+  let releaseUpload;const uploadHeld=new Promise(r=>releaseUpload=r);
+  await slow.route('**/api/uploads',async route=>{await uploadHeld;await route.continue();});
+  await slow.setInputFiles('#file',pdf);await slow.click('#submit');await slow.waitForSelector('#progress:not([hidden])');
+  assert.ok(await slow.isHidden('#progress-leave'),'no leave button before the job exists');
+  releaseUpload();await slow.waitForFunction(()=>document.querySelector('#stage-badge')?.textContent==='地图匹配');
+  assert.ok(await slow.isVisible('#progress-leave'));
   const stages=await slow.textContent('#stages');assert.match(stages,/已拆分 2 个 Run（SYN\.001, SYN\.101）/);assert.match(stages,/正在核对站点坐标和道路/);
   assert.equal((await slow.textContent('#progress-leave')).trim(),'返回线路列表');
   await shot(slow,'2b-parsing.png');

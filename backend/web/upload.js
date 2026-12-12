@@ -152,7 +152,7 @@ async function loadOrgContext(){orgContext=null;$('#submit').disabled=true;$('#o
  try{const res=await fetch('/school-nav/api/context');if(res.status===401)return toLogin();if(!res.ok)throw new Error();
   const c=await res.json();if(!c.authorities?.length||!c.operators?.length)throw new Error();
   orgContext=c;$('#authority').replaceChildren();$('#operator').replaceChildren();fillOrg();if(statusKey==='context_loading'||statusKey==='context_failed')status('');}
- catch(e){orgContext=null;status('context_failed',true);$('#org-retry').hidden=false;}
+ catch(e){orgContext=null;status('context_failed',true);$('#org-card').hidden=false;$('#org-retry').hidden=false;}  // the retry lives in the organisation card
  finally{$('#submit').disabled=busy||!orgContext;}}
 $('#org-retry').onclick=loadOrgContext;
 
@@ -192,6 +192,8 @@ function renderState(){const now=shown==='progress'?'parsing':shown==='failure'?
 function renderProgress(){const M=W(),order=['upload','queued','parsing','mapping'],at=Math.max(0,order.indexOf(stage));
  $('#progress-title').textContent=fileLabel?M.parsing_file(fileLabel):t('parsing_title');$('#stage-badge').textContent=t('b_'+order[at]);
  $('#stage-fill').style.width=`${[12,30,55,80][at]}%`;
+ // Leaving is offered only once the server has the job and this tab has its recovery record.
+ $('#progress-leave').hidden=!currentJob||!readUpload();
  const items=[];if(at===0)items.push([M.s_uploading,'current']);else items.push([M.s_uploaded,'done']);
  if(at===1)items.push([M.s_queued,'current']);
  if(at===2)items.push([M.s_parsing,'current']);
