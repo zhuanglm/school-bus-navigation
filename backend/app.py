@@ -852,7 +852,7 @@ def create_app(config=None):
     @app.get('/assets/<name>')
     @app.get('/<name>')
     def asset(name):
-        if name not in {'app.js','map.js','login.js','style.css','library.js','library.css','version.js','review.js','formats.js','formats.css','upload.js','library-desktop.js'} | PWA_FILES:
+        if name not in {'app.js','map.js','login.js','style.css','library.js','library.css','version.js','review.js','formats.js','formats.css','upload.js','library-desktop.js','map.css'} | PWA_FILES:
             return jsonify(error='not_found'),404
         if name == 'manifest.webmanifest':
             return send_file(ROOT/'backend/web'/name, mimetype='application/manifest+json')
