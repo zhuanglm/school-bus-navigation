@@ -19,7 +19,7 @@ zh:{title:'上传路书',step_org:'运输局 · 公司',step_vehicle:'选择车�
  operator_unrecognized:'PDF 中未识别到运营方，需要管理员确认归属。',map_failed:'地图候选生成失败，解析结果仍可核对和保存。',
  st_checking:'正在比对已有线路…',st_new:'新线路 · 未保存',st_same:'已有线路 · 内容相同',st_changed:'已有线路 · 有变化',st_saved:'已保存草稿',st_frozen:'已批准 · 内容相同',st_kept:'已保留原有',st_failed:'解析失败',st_error:'比对失败',
  stops_n:n=>`${n} 站`,riders_n:n=>`${n} 名学生`,met:(jk,sk,o)=>`需接车 JK ${jk} · SK ${sk}${o?` · 其他 ${o}`:''}`,located:(a,b)=>`地图已定位 ${a}/${b} 站`,checks_ok:'路书数字核对通过',checks_bad:n=>`路书核对有 ${n} 项提示`,
- stop_list:n=>`查看站点（${n}）`,run_vehicle:'本 Run 车型',vehicle_unsaved:'仅在本次预览中修改，保存时生效。',
+ stop_list:n=>`查看站点（${n}）`,map_preview:'查看地图预览',run_vehicle:'本 Run 车型',vehicle_unsaved:'仅在本次预览中修改，保存时生效。',
  save_new:'保存为草稿',save_hint:'保存只建立草稿，之后在地图上确认站点；不会批准路线。',saving:'正在保存…',
  saved_CREATED:'已保存为草稿。',saved_RESTORED:'你之前已保存过相同内容的草稿，已直接打开它（没有重复建立）。',saved_REUSED_FROZEN:'已有内容相同的已批准版本，没有新建草稿，也没有改动它。',
  open_saved:'打开路线，确认站点',open_approved:'打开已批准的路线',kept:'已保留原有版本，本次上传没有生效。',
@@ -49,7 +49,7 @@ en:{title:'Upload route book',step_org:'Authority · company',step_vehicle:'Sele
  operator_unrecognized:'No operator found in the PDF; an administrator must confirm ownership.',map_failed:'Map candidates could not be generated; parsed data can still be checked and saved.',
  st_checking:'Comparing with saved routes…',st_new:'New route · not saved',st_same:'Existing route · same content',st_changed:'Existing route · changed',st_saved:'Draft saved',st_frozen:'Approved · same content',st_kept:'Original kept',st_failed:'Parse failed',st_error:'Comparison failed',
  stops_n:n=>`${n} stops`,riders_n:n=>`${n} students`,met:(jk,sk,o)=>`Met at bus JK ${jk} · SK ${sk}${o?` · other ${o}`:''}`,located:(a,b)=>`${a}/${b} stops located on map`,checks_ok:'Route book totals check out',checks_bad:n=>`${n} route book check note${n===1?'':'s'}`,
- stop_list:n=>`Show stops (${n})`,run_vehicle:'Vehicle for this run',vehicle_unsaved:'Changed in this preview; applied when saved.',
+ stop_list:n=>`Show stops (${n})`,map_preview:'Show map preview',run_vehicle:'Vehicle for this run',vehicle_unsaved:'Changed in this preview; applied when saved.',
  save_new:'Save as draft',save_hint:'Saving creates a draft; you then confirm stops on the map. It does not approve the route.',saving:'Saving…',
  saved_CREATED:'Saved as a draft.',saved_RESTORED:'You already had a draft with the same content; it is opened instead (no duplicate).',saved_REUSED_FROZEN:'An approved version with the same content exists; no draft was created and it was not changed.',
  open_saved:'Open route to confirm stops',open_approved:'Open the approved route',kept:'The version in use was kept; this upload has no effect.',
@@ -79,7 +79,7 @@ fr:{title:'Importer une feuille de route',step_org:'Organisme · entreprise',ste
  operator_unrecognized:'Aucun transporteur trouvé dans le PDF; un administrateur doit confirmer.',map_failed:'Impossible de générer la carte; les données analysées peuvent quand même être vérifiées et enregistrées.',
  st_checking:'Comparaison avec les trajets enregistrés…',st_new:'Nouveau trajet · non enregistré',st_same:'Trajet existant · identique',st_changed:'Trajet existant · modifié',st_saved:'Brouillon enregistré',st_frozen:'Approuvé · identique',st_kept:'Version conservée',st_failed:'Échec de l’analyse',st_error:'Échec de la comparaison',
  stops_n:n=>`${n} arrêts`,riders_n:n=>`${n} élèves`,met:(jk,sk,o)=>`Accueil au bus JK ${jk} · SK ${sk}${o?` · autres ${o}`:''}`,located:(a,b)=>`${a}/${b} arrêts localisés sur la carte`,checks_ok:'Totaux de la feuille vérifiés',checks_bad:n=>`${n} remarque${n===1?'':'s'} de vérification`,
- stop_list:n=>`Voir les arrêts (${n})`,run_vehicle:'Véhicule de ce trajet',vehicle_unsaved:'Modifié dans cet aperçu; appliqué à l’enregistrement.',
+ stop_list:n=>`Voir les arrêts (${n})`,map_preview:'Voir l’aperçu de la carte',run_vehicle:'Véhicule de ce trajet',vehicle_unsaved:'Modifié dans cet aperçu; appliqué à l’enregistrement.',
  save_new:'Enregistrer comme brouillon',save_hint:'L’enregistrement crée un brouillon; vous confirmez ensuite les arrêts sur la carte. Le trajet n’est pas approuvé.',saving:'Enregistrement…',
  saved_CREATED:'Enregistré comme brouillon.',saved_RESTORED:'Vous aviez déjà un brouillon identique; il est ouvert à la place (aucun doublon).',saved_REUSED_FROZEN:'Une version approuvée identique existe; aucun brouillon n’a été créé et elle n’a pas été modifiée.',
  open_saved:'Ouvrir le trajet pour confirmer les arrêts',open_approved:'Ouvrir le trajet approuvé',kept:'Version en service conservée; ce dépôt est sans effet.',
@@ -268,6 +268,9 @@ function runCard(r){const M=W(),card=el('article',undefined,'run-card upload-run
  const list=el('details',undefined,'stop-list');list.append(el('summary',M.stop_list(stops.length)));const ol=el('ol');
  for(const s of stops){const li=el('li');li.append(el('span',String(s.seq),'seq'),el('span',s.name||'—','stop-name'),el('span',[s.time,s.student_summary?.total?M.riders_n(s.student_summary.total):''].filter(Boolean).join(' · '),'stop-meta'));ol.append(li);}
  list.append(ol);card.append(list);
+ // Read-only map preview (the desktop page's map), drawn when first opened. Review and edits come after saving.
+ if(r.map&&typeof window.routeMap==='function'){const preview=el('details',undefined,'map-preview');preview.append(el('summary',M.map_preview));
+  preview.addEventListener('toggle',()=>{if(preview.open&&!preview.querySelector('.route-map'))preview.append(window.routeMap(r,lang));});card.append(preview);}
  card.append(actionBox(r));return card;}
 
 function vehicleRow(r){const M=W(),row=el('div',undefined,'run-vehicle'),body=el('select'),wc=el('select');body.setAttribute('aria-label',M.vehicle);wc.setAttribute('aria-label',M.wheelchair);

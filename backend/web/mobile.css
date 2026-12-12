@@ -325,3 +325,10 @@ fieldset.vehicle-chips{grid-template-columns:repeat(3,1fr)}
 .vehicle-icon{width:36px;height:24px;flex:none}
 .vehicle-tag{font-size:12px;font-weight:600;color:var(--muted);padding:2px 8px;border-radius:999px;background:var(--surface-2)}
 .vehicle-chips .chip img{width:48px;height:32px}
+/* Map preview in a parsed Run card */
+.map-preview summary{min-height:44px;display:flex;align-items:center;font-size:14px;font-weight:650;color:var(--primary);cursor:pointer}
+.map-preview .route-map{margin-top:4px}
+.map-preview .route-map h3{font-size:15px;margin:0 0 4px}
+.map-preview .map-frame svg{height:320px}
+.map-preview .map-controls button{min-height:40px;border:1px solid var(--line-strong);border-radius:10px;background:var(--card);font-size:13px}
+.map-preview .map-popup{width:auto;left:8px;right:8px;top:auto;bottom:8px;max-height:60%}

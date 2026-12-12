@@ -138,6 +138,20 @@ const PHONE={userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) A
   await slow.evaluate(()=>{const u=JSON.parse(sessionStorage.getItem('school-nav-upload'));u.id='gone';sessionStorage.setItem('school-nav-upload',JSON.stringify(u));});
   await slow.reload();await slow.waitForFunction(()=>/结果已过期/.test(document.querySelector('#upload-banner').textContent));
   await slow.close();
+  // Map preview: folded until opened, then the read-only route map (synthetic map added to the parse result).
+  const mapPage=await open();
+  await mapPage.route(/\/api\/jobs\/[^/]+$/,async route=>{if(route.request().method()!=='GET')return route.continue();const res=await route.fetch();const body=await res.json();
+   if(body.result?.runs){const r=body.result.runs[0];r.stops.forEach((st,i)=>st.map={coordinates:[-75.70+i*0.004,45.40+i*0.002]});
+    r.map={located_stops:r.stops.length,total_stops:r.stops.length,context:[],segments:[{coordinates:r.stops.map(st=>st.map.coordinates)}]};}
+   await route.fulfill({response:res,json:body});});
+  await mapPage.goto(`${base}/upload`);await mapPage.waitForSelector('#authority option',{state:'attached'});await mapPage.evaluate(()=>sessionStorage.clear());
+  await mapPage.setInputFiles('#file',pdf);await mapPage.click('#submit');await mapPage.waitForSelector('.upload-run .map-preview',{timeout:30000});
+  assert.equal(await mapPage.$$eval('.map-preview',d=>d.length),1,'only Runs with a map get a preview');
+  assert.ok(!(await mapPage.$('.map-preview .route-map')),'not drawn until opened');
+  await mapPage.click('.map-preview summary');await mapPage.waitForSelector('.map-preview .map-frame svg');
+  assert.match(await mapPage.textContent('.map-preview'),/已定位: 2\/2/);
+  await mapPage.locator('.map-preview').scrollIntoViewIfNeeded();await shot(mapPage,'7-map-preview.png');
+  await mapPage.close();
   // An identical approved version: open it as approved, nothing to save.
   const same=await open();
   await same.route('**/runs/*/compare',route=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({outcome:'REUSED_FROZEN',version_id:'v1',content_state:'FROZEN',lifecycle_state:'ACTIVE'})}));
