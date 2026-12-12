@@ -1083,12 +1083,32 @@ class RoadMap:
         self.infer_missing_stops(run,positions)
         self.infer_school_from_whole_approach(run,positions)
         self.infer_school_from_whole_departure(run,positions)
+        # Same place (PRD 7.4.5): a stop with no move since the stop before it is where that stop is.
+        from .route_pipeline import same_place
+        # The group shares the position any one member was located at: a school the bus leaves from is
+        # inferred at the member right before the first move (the last one), one it arrives at at the first.
+        by_seq={stop['seq']:stop for stop in run['stops']}
+        groups=collections.defaultdict(list)
+        for follower,leader in same_place(steps).items():
+            if follower in by_seq and leader in by_seq:groups[leader].append(follower)
+        for leader,followers in groups.items():
+            members=[by_seq[leader]]+[by_seq[f] for f in sorted(followers)]
+            source=next((m for m in members if m['map'].get('coordinates')),None) or \
+                next((m for m in members if m['map'].get('candidates')),members[0])
+            shared={k:v for k,v in source['map'].items() if k!='same_place_as'}
+            by_seq[leader]['map']=dict(shared)
+            for follower in followers:by_seq[follower]['map']=dict(shared,same_place_as=leader)
         segments=[]
         for left,right in zip(run['stops'],run['stops'][1:]):
             segment=dict(from_stop=left['seq'],to_stop=right['seq'],status='unresolved')
             segments.append(segment)
             a=left['map'];b=right['map']
             moves=[s for s in steps[positions[left['seq']]+1:positions[right['seq']]] if s['kind']=='move']
+            if not moves and b.get('same_place_as') is not None:
+                # The bus does not move: a zero-length leg, nothing to route or check.
+                segment.update(status='same_place',distance_m=0,road_sequence=[],per_road=[])
+                if a.get('coordinates'):segment['coordinates']=[a['coordinates'],a['coordinates']]
+                continue
             allowed=[];missing=False
             for move in moves:
                 road=self.road(move.get('road',''))

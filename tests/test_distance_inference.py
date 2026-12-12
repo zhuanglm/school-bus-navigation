@@ -329,3 +329,21 @@ class InferenceTests(unittest.TestCase):
         self.assertTrue(stop['distance_review_required']);self.assertTrue(stop['review_required'])
         self.assertEqual(stop['school_inference']['reason'],'outside_tolerance')
         self.assertAlmostEqual(stop['school_approach']['deviation_m'],-30,places=1)
+
+    def test_school_inferred_at_the_last_of_a_same_place_group_places_the_whole_group(self):
+        # PM: two schools at one place, then the bus leaves. Departure evidence locates the stop right
+        # before the first move (stop 2); stop 1, at the same place, takes that position too (PRD 7.4.5).
+        from unittest.mock import patch
+        road=self.make_map([self.node(1,-76,45),self.node(2,-75.999,45),self.way(10,[1,2],'First Road')])
+        run={'run':'TEST.SAME','stops':[dict(seq=1,name='Example High School ACC',students=[]),
+                                         dict(seq=2,name='Example Intermediate School ACC',students=[]),
+                                         dict(seq=3,name='First AT Nowhere',students=[])],
+             'steps':[dict(kind='stop',seq=1),dict(kind='stop',seq=2),
+                      dict(kind='move',road='First Road',dist_m=80,dir='E',action='Continue'),dict(kind='stop',seq=3)]}
+        def depart(run,positions):
+            run['stops'][1]['map']=dict(status='distance_inferred_candidate',node=1,coordinates=[-76,45])
+        with patch.object(road,'infer_school_from_whole_departure',depart):road.build(run)
+        first,second=run['stops'][0]['map'],run['stops'][1]['map']
+        self.assertEqual((first['coordinates'],second['coordinates']),([-76,45],[-76,45]))
+        self.assertNotIn('same_place_as',first);self.assertEqual(second['same_place_as'],1)
+        self.assertEqual(run['map']['segments'][0]['status'],'same_place')

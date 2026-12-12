@@ -63,6 +63,18 @@ class CheckTests(unittest.TestCase):
         steps[3]['action'] = 'Second ExitKANATA'
         self.assertEqual(check(doc)[0]['issues'], ['step 4: unknown action'])
 
+    def test_several_schools_together_carry_every_rider(self):
+        doc = document()
+        run = doc['runs'][0]
+        student = run['stops'][0]['students'][0]
+        run.update(h_riders=2, h_stops=3)
+        run['stops'][0].update(load=2, students=[student, dict(student, name='Second Student')])
+        run['stops'].append(dict(seq=3, name='SECOND SCHOOL ACC', load=1, students=[], time='7:01 AM', crossing=False))
+        run['steps'].insert(4, dict(kind='stop', seq=3, time='7:01 AM'))  # same place: no move between
+        self.assertEqual(check(doc)[0]['issues'], [])
+        run['stops'][2]['load'] = 2
+        self.assertEqual(check(doc)[0]['issues'], ['school stops load 3 != Riders 2'])
+
     def run_synthetic_report(self, doc):
         # Exercise the real CLI aggregation and real validator; substitute only
         # PDF extraction and the private report fixtures, not pass/fail logic.

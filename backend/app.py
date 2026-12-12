@@ -538,7 +538,8 @@ def create_app(config=None):
                            dict(body_group=body.get('body_group'),
                                 wheelchair_accessible=body.get('wheelchair_accessible'),
                                 decision=body.get('decision'),
-                                baseline_version_id=body.get('baseline_version_id')), snapshot,
+                                baseline_version_id=body.get('baseline_version_id'),
+                                route=body.get('route') or None), snapshot,
                            compare_only=request.path.endswith('/compare'))
         return jsonify(receipt)
 

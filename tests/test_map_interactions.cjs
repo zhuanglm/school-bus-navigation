@@ -168,3 +168,25 @@ console.log('PASS: a library position in the upload preview stays visible as a c
  assert(!descendants(plain).some(e=>e.className==='line-legend'));
  console.log('PASS: the legend lists only the line styles on the map');
 }
+
+// Same place (PRD 7.4.5): two school stops with no driving step between them are one marker.
+{
+ frames.length=0;
+ const at=[-76,45];
+ const schools={stops:[{seq:1,name:'SAMPLE HIGH SCHOOL ACC',load:9,students:[],map:{coordinates:at}},
+   {seq:2,name:'SAMPLE INTERMEDIATE SCHOOL ACC',load:33,students:[],map:{coordinates:at,same_place_as:1}},
+   {seq:3,name:'1 EXAMPLE RD',load:1,students:[],map:{coordinates:[-75.99,45.01]}}],
+  map:{located_stops:3,total_stops:3,context:[],segments:[]}};
+ const view=context.window.routeMap(schools,'zh');frames.forEach(fn=>fn());
+ const all=descendants(view),marks=all.filter(n=>(n.attrs.class||'').startsWith('stop-marker'));
+ assert.equal(marks.length,2);
+ const shared=marks.find(m=>m.attrs.class.includes('same-place'));
+ assert.equal(shared.children.find(n=>n.tag==='text').textContent,'1·2');
+ assert.match(shared.attrs['aria-label'],/同一地点 · 第 1、2 站 · 共 42 人/);
+ shared.onclick();
+ const popup=all.find(n=>n.className==='map-popup');
+ assert(descendants(popup).some(n=>n.textContent==='同一地点 · 第 1、2 站 · 共 42 人'));
+ assert(descendants(popup).some(n=>n.textContent==='2. SAMPLE INTERMEDIATE SCHOOL ACC · 33'));
+ assert(all.some(n=>n.tag==='button'&&/^2\. SAMPLE INTERMEDIATE SCHOOL ACC · 同一地点 \(1\)$/.test(n.textContent||'')));
+ console.log('PASS: same-place stops share one marker that lists every stop and the riders together');
+}

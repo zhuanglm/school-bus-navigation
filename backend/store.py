@@ -183,8 +183,14 @@ def save_run(engine, cipher, actor_login, job_id, run_index, idem_key, choice, j
     seen = choice.get('baseline_version_id')
     if decision is not None and (not isinstance(seen, str) or not seen or len(seen) > 64):
         raise StoreError('baseline_version_required')
+    # Route number typed on the upload page; used only when the PDF gave none (route_source=manual).
+    manual_route = choice.get('route')
+    if manual_route is not None:
+        manual_route = re.sub(r'\s+', '', str(manual_route)).upper()
+        if not re.fullmatch(r'[A-Z0-9][A-Z0-9.-]{0,15}', manual_route):
+            raise StoreError('invalid_route')
     req = request_hash(dict(job=job_id, run=run_index, body_group=body_group, wheelchair=wheelchair,
-                            decision=decision, baseline=seen, compare_only=compare_only))
+                            decision=decision, baseline=seen, compare_only=compare_only, route=manual_route))
     resource = f'{job_id}:{run_index}'
     with write_tx(engine) as conn:
         actor = user_id(conn, actor_login)
@@ -205,13 +211,14 @@ def save_run(engine, cipher, actor_login, job_id, run_index, idem_key, choice, j
             raise StoreError('run_parse_failed', 422)
         live = (job or {}).get('result') if job and job.get('owner') == actor_login else None
         receipt = _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, idem_key,
-                                   live['runs'][run_index] if live else None, decision, seen, compare_only)
+                                   live['runs'][run_index] if live else None, decision, seen, compare_only,
+                                   manual_route)
         _remember(conn, actor, 'save_run', resource, idem_key, req, receipt)
         return receipt
 
 
 def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, operation, run=None, decision=None,
-                     seen=None, compare_only=False):
+                     seen=None, compare_only=False, manual_route=None):
     # Restore: the same upload Run already has this actor's open draft.
     if run_row.workspace_version_id:
         draft = conn.execute(select(trip_versions).where(trip_versions.c.id == run_row.workspace_version_id)).first()
@@ -221,6 +228,11 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
         raise StoreError('expired', 410)
     parsed = load_parse(conn, cipher, run_row.parse_result_id)
     header = parsed.get('header') or {}
+    if not header.get('route'):
+        # Never file a Run under an UNKNOWN route: the person names it on the upload page.
+        if not manual_route:
+            raise StoreError('route_required', 422)
+        header = dict(header, route=manual_route, route_source='manual')
     source = conn.execute(select(source_files).where(source_files.c.id == run_row.source_file_id)).first()
     ao = source.authority_operator_id
     authority = conn.execute(select(authority_operators.c.authority_id).where(authority_operators.c.id == ao)).scalar()
@@ -322,7 +334,7 @@ def _save_run_locked(conn, cipher, actor, run_row, body_group, wheelchair, opera
     now = utcnow()
     head = {k: run.get(k) for k in ('description', 'frequency', 'h_riders', 'h_stops', 'h_start', 'h_end',
                                     'h_minutes', 'h_distance', 'schools', 'page_start')}
-    head.update(route=header.get('route'), vehicle_raw=header.get('vehicle'), capacity_raw=header.get('capacity'),
+    head.update(route=header.get('route'), route_source=header.get('route_source'), vehicle_raw=header.get('vehicle'), capacity_raw=header.get('capacity'),
                 operator_raw=header.get('operator'), checks=run.get('checks'))
     conn.execute(trip_versions.insert().values(
         id=version, trip_id=trip_id, version_no=version_no, upload_run_id=run_row.id,
@@ -523,7 +535,8 @@ def _write_point(conn, version, stop, stop_id, step_seq):
     plan, labels = [], 'abcdefghijklmnopqrstuvwxyz'
     status = location.get('status')
     evidence = {k: location.get(k) for k in ('status', 'reason', 'basis', 'algorithm_version', 'location_comparison',
-                                             'review_required', 'not_independent_validation') if k in location}
+                                             'review_required', 'not_independent_validation', 'same_place_as')
+                if k in location}
     inference = location.get('inference') or {}
     if inference.get('anchor_stop') is not None:
         # Dependency for rechecks: this candidate was derived from another stop's position.
@@ -747,6 +760,7 @@ _REASON_PATTERNS = (
     (r'stop seq not contiguous: (.*)', 'stop_seq', ('seqs',)),
     (r'header Stops (\d+) != parsed (\d+)', 'header_stops', ('header', 'parsed')),
     (r'school stop #(\d+) load (\S+) != Riders (\d+)', 'school_load', ('stop', 'load', 'riders')),
+    (r'school stops load (\d+) != Riders (\d+)', 'school_loads', ('load', 'riders')),
     (r'sum home-stop loads (\d+) != Riders (\d+)', 'home_loads', ('sum', 'riders')),
     (r'student rows (\d+) != Riders (\d+)', 'student_rows', ('rows', 'riders')),
     (r'stop #(\d+) load (\S+) != (\d+) student rows', 'stop_load', ('stop', 'load', 'rows')),
@@ -851,6 +865,14 @@ def version_view(engine, actor_login, version_id):
                                               for c in sorted(cands.get(p.id, []), key=lambda c: not is_library(c))]
                                   if p else [],
                                   review=_point_review(p, v, hashes.get(p.id)) if p else None, map=location))
+        # Same place (PRD 7.4.5): a following stop is shown where its leader is, unless a person moved it.
+        from .recheck import point_followers  # local: recheck depends on this module
+        by_point = {o['point_id']: o for o in out_stops if o['point_id']}
+        for follower, leader in point_followers(conn, v).items():
+            f, lead = by_point[follower], by_point[leader]
+            f['same_place_as'] = lead['seq']
+            if points[f['stop_id']].selected_lon is None:
+                f['map'] = dict(lead['map'], same_place_as=lead['seq'])
         out_steps = []
         for st in steps:
             if st.kind == 'STOP':

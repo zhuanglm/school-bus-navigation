@@ -114,6 +114,39 @@ def wide_note_pdf():
     return stream.getvalue()
 
 
+def two_school_pdf():
+    """Fictional page-header layout: route and Run on one centred line; two schools at one place."""
+    stream = BytesIO()
+    c = Canvas(stream, pagesize=(612, 792), invariant=1)
+    y = [760]
+
+    def text(value, x=10, bold=False):
+        c.setFont('Helvetica-Bold' if bold else 'Helvetica', 9)
+        c.drawString(x, y[0], value)
+
+    def row(*cells, bold=False):
+        for x, value in cells:
+            text(value, x=x, bold=bold)
+        y[0] -= 15
+
+    row((10, 'Route Directions'))
+    row((200, 'Route: V07 Run: SYN.004'))
+    row((10, 'Run: SYN.004'), (150, 'Description: V07 SAMPLE: 000-000-0000'), (420, 'Frequency: MTWRF'))
+    row((10, 'Riders: 2 Stops: 3 Start Time: 2:39 PM'), (250, 'End Time: 2:50 PM (11 min)'), (420, 'Distance: 1 km'))
+    row((10, 'Time Action Description (Load)(Crossing) Dir Distance'))
+    row((10, '2:39 PM'), (85, 'Start'), (146, 'EXAMPLE RD'), (370, 'S'), (490, '0 m'))
+    row((10, '2:40 PM'), (85, 'Stop 1'), (146, '1 EXAMPLE (2)'), (490, '0 m'), bold=True)
+    for name in ['Example, One', 'Example, Two']:
+        row((10, 'SYN:'), (85, '1'), (146, name))
+    row((10, '2:40 PM'), (85, 'Continue'), (146, 'EXAMPLE RD'), (370, 'S'), (490, '1 km'))
+    row((10, '2:50 PM'), (85, 'Stop 2'), (146, 'SAMPLE HIGH SCHOOL (1)'), (490, '0 m'), bold=True)
+    row((10, '2:50 PM'), (85, 'Stop 3'), (146, 'SAMPLE INTERMEDIATE SCHOOL (1)'), (490, '0 m'), bold=True)
+    row((10, '2:50 PM'), (85, 'End'), (146, 'EXAMPLE RD'), (490, '0 m'))
+    row((10, 'Generated: 2026-12-04 7:00 AM 1 of 1'))
+    c.save()
+    return stream.getvalue()
+
+
 def roundabout_pdf():
     """Fictional roundabout steps; the exit word is glued to the road name across the column line."""
     stream = BytesIO()
@@ -209,6 +242,18 @@ class GoldenTest(unittest.TestCase):
         moves = [(m['action'], m['road']) for m in doc['runs'][0]['steps'] if m['kind'] == 'move']
         self.assertEqual(moves, [('Start', 'EXAMPLE RD'), ('Enter Roundabout', 'EXAMPLE RD CIR'),
                                  ('Second Exit', 'SAMPLE AVE'), ('Third Exit', 'OTHER DR')])
+
+    def test_centred_route_line_and_two_schools_at_one_place(self):
+        from backend.route_pipeline import same_place
+        doc = self.assertSameAsDevelopmentParser(two_school_pdf())
+        run = doc['runs'][0]
+        self.assertEqual((doc['header']['route'], run['run'], run['h_riders'], run['h_stops']), ('V07', 'SYN.004', 2, 3))
+        self.assertEqual(run['description'], 'V07 SAMPLE: 000-000-0000')
+        self.assertEqual(same_place(run['steps']), {3: 2})
+        self.assertEqual(run['issues'], [])
+        with Pdf(two_school_pdf()) as path:
+            preview = parse_preview(path)
+        self.assertEqual(preview['runs'][0]['checks']['issues'], [])  # both school loads together = Riders
 
 class BusPlannerTest(unittest.TestCase):
     def test_synthetic_browser_print_parses_and_passes_every_check(self):

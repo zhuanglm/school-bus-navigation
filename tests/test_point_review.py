@@ -58,7 +58,7 @@ class ReviewFixture(StorageCase):
         return RoadMap(self.maps.name)
 
     def saved_version(self):
-        response = self.client.post('/api/uploads', data=dict(FIELDS, file=(io.BytesIO(demo_pdf()), 'x.pdf')))
+        response = self.client.post('/api/uploads', data=dict(FIELDS, file=(io.BytesIO(self.pdf()), 'x.pdf')))
         job = response.get_json()
         for _ in range(200):
             data = self.client.get('/api/jobs/' + job['job_id'], headers={'X-Job-Token': job['job_token']}).get_json()
@@ -69,6 +69,9 @@ class ReviewFixture(StorageCase):
                                    headers={'X-Job-Token': job['job_token'], 'Idempotency-Key': 'save'}).get_json()
         view = self.view(receipt['version_id'])
         return receipt['version_id'], [s['point_id'] for s in view['run']['stops']]
+
+    def pdf(self):
+        return demo_pdf()
 
     def view(self, version=None):
         return self.client.get(f'/api/versions/{version or self.version}').get_json()

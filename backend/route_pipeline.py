@@ -155,3 +155,21 @@ def mark_library_choices(parsed, choices):
             places = (choices.get(run.get('run')) or {}).get(stop['seq'])
             if places and isinstance(stop.get('map'), dict):
                 stop['map']['library_candidates'] = places
+
+
+def same_place(steps):
+    """{follower stop seq: leader stop seq} for stops with no move between them (PRD 7.4.5).
+
+    A leader is the first stop of such a group; every later stop of the group follows its position.
+    """
+    out, leader, previous = {}, None, None
+    for step in steps:
+        if step['kind'] == 'move':
+            previous = None
+            continue
+        if previous is not None:
+            out[step['seq']] = leader
+        else:
+            leader = step['seq']
+        previous = step['seq']
+    return out
