@@ -30,12 +30,13 @@ from .db.schema import (conflicts, trips, point_candidates, processing_jobs, tri
 from .review import queue_recheck
 from .location_library import is_library
 from .map_builder import distance_rounding_m
-from .route_pipeline import build_route, choose
+from .route_pipeline import build_route, choose, same_place
 from .store import canonical_hash
 from prototype.road_geometry import meters
 
-ALGORITHM = 'recheck-9'  # 6: exception-only, 30 m; 7: confirmed ends record length differences only;
-#                          8: only without route issues; 9: per-point and per-segment input hashes
+ALGORITHM = 'recheck-10'  # 6: exception-only, 30 m; 7: confirmed ends record length differences only;
+#                          8: only without route issues; 9: per-point and per-segment input hashes;
+#                          10: same-place stops follow the stop before them (PRD 7.4.5)
 # Bump ALGORITHM whenever matching or check logic changes (backend/README.md): saved routes keep showing old
 # results as current until it changes.
 STALE_RUNNING = timedelta(minutes=10)
@@ -96,12 +97,23 @@ def run_input(conn, v):
         if seq not in pinned and len(plan) == 1:
             planned[seq] = [plan[0].lon, plan[0].lat]
             sources[seq] = 'carried' if is_carried(plan[0]) else 'library' if is_library(plan[0]) else 'candidate'
+    # Same place (PRD 7.4.5): a following stop is checked where its leader is, whatever its own candidates.
+    followers = same_place(steps)
+    for seq, leader in followers.items():
+        pinned.pop(seq, None)
+        planned.pop(seq, None)
+        sources.pop(seq, None)
+        position = pinned.get(leader) or planned.get(leader)
+        if position:
+            planned[seq] = position
+            sources[seq] = sources.get(leader, 'carried' if leader in pinned else 'candidate')
     trip_run = conn.execute(select(trips.c.full_run).where(trips.c.id == v.trip_id)).scalar()
     # Settled by a person: confirmed here, or carried unchanged from a version where a person confirmed it.
     confirmed = sorted(seq for seq, p in by_seq.items() if p.location_state == 'CONFIRMED' or (
         seq not in pinned and any(is_carried(c) for c in plan_candidates(cands.get(p.id, [])))))
+    confirmed = sorted(set(confirmed) | {seq for seq, leader in followers.items() if leader in confirmed})
     return dict(run=dict(run=trip_run, stops=run_stops, steps=steps), pinned=pinned, planned=planned, sources=sources,
-                points=by_seq, candidates=cands, confirmed=confirmed)
+                points=by_seq, candidates=cands, confirmed=confirmed, followers=followers)
 
 
 def plan_candidates(cands):
@@ -198,13 +210,41 @@ def point_hash(cands):
          bool(json.loads(c.evidence_json or '{}').get('rederived'))) for c in cands)))
 
 
+def point_followers(conn, v):
+    """{follower point id: leader point id} for stops at the same place as the stop before them (PRD 7.4.5)."""
+    stops = {s.step_id: s.stop_seq for s in conn.execute(
+        select(version_stops.c.step_id, version_stops.c.stop_seq).where(version_stops.c.version_id == v.id))}
+    steps = [dict(kind='stop', seq=stops[st.id]) if st.kind == 'STOP' else dict(kind='move')
+             for st in conn.execute(select(version_steps.c.id, version_steps.c.kind).where(
+                 version_steps.c.version_id == v.id).order_by(version_steps.c.step_seq))]
+    seq_of = {s.id: s.stop_seq for s in conn.execute(select(version_stops.c.id, version_stops.c.stop_seq).where(
+        version_stops.c.version_id == v.id))}
+    point_of = {seq_of[p.stop_id]: p.id for p in conn.execute(select(
+        version_points.c.id, version_points.c.stop_id).where(version_points.c.version_id == v.id)) if p.stop_id}
+    return {point_of[f]: point_of[lead] for f, lead in same_place(steps).items() if f in point_of and lead in point_of}
+
+
+def leader_state(leader):
+    """What a same-place follower's automatic result depends on: its leader's settled or automatic position."""
+    return dict(state=leader.location_state, decision=leader.current_decision_id,
+                selected=[leader.selected_lon, leader.selected_lat], auto=leader.auto_state,
+                auto_hash=leader.auto_input_hash, auto_position=[leader.auto_lon, leader.auto_lat])
+
+
+def follower_hash(own_hash, leader):
+    return canonical_hash(dict(own=own_hash, same_place_as=leader.id, leader=leader_state(leader)))
+
+
 def point_hashes(conn, v):
     """Current input hash of every point of the version, for telling current automatic results from old ones."""
     cands = {}
     for c in conn.execute(select(point_candidates).where(point_candidates.c.version_id == v.id)):
         cands.setdefault(c.point_id, []).append(c)
-    ids = [r.id for r in conn.execute(select(version_points.c.id).where(version_points.c.version_id == v.id))]
-    return {pid: point_hash(cands.get(pid, [])) for pid in ids}
+    rows = {r.id: r for r in conn.execute(select(version_points).where(version_points.c.version_id == v.id))}
+    hashes = {pid: point_hash(cands.get(pid, [])) for pid in rows}
+    for follower, leader in point_followers(conn, v).items():
+        hashes[follower] = follower_hash(hashes[follower], rows[leader])
+    return hashes
 
 
 def segment_inputs(conn, v, network=None):
@@ -362,6 +402,12 @@ def check_run(roads, data, inputs):
                 item['diagnosis'] = seg['diagnosis']  # what the map has instead, for a person to check
             results[sid] = dict(state='CONFLICT', conflicts=found + [item])
             continue
+        if not inp['moves'] and seg.get('status') == 'same_place':
+            # Same place (PRD 7.4.5): the bus does not move; nothing to route or measure.
+            results[sid] = dict(geometry=seg['coordinates'], road_sequence=[], distance_m=0, route_book_m=0,
+                                per_road=[], distance_state='NORMAL', same_place=True, state='CONFLICT' if found else 'PASSED',
+                                conflicts=found)
+            continue
         res = dict(geometry=seg['coordinates'], road_sequence=seg.get('road_sequence'),
                    distance_m=seg.get('distance_m'), dir_notes=seg.get('dir_notes'), bridge=seg.get('bridge'))
         book = [m['dist_m'] for m in inp['moves']]
@@ -503,7 +549,7 @@ def _found_for_unlocated(built, data):
                               else 'ROUTE_BOOK_DISTANCE'))
         evidence = {k: location.get(k) for k in ('status', 'reason', 'basis', 'algorithm_version',
                                                  'location_comparison', 'review_required',
-                                                 'not_independent_validation') if k in location}
+                                                 'not_independent_validation', 'same_place_as') if k in location}
         inference = location.get('inference') or {}
         if inference.get('anchor_stop') is not None:
             evidence.update(anchor_stop=inference['anchor_stop'], backwards=inference.get('backwards'))
@@ -520,24 +566,49 @@ def _write_point_auto(conn, v, data, now):
     # candidates; other point problems (e.g. a changed anchor) keep the point with a person.
     counted = {'UNLOCATED': lambda n: n == 0, 'MULTI_CANDIDATE': lambda n: n > 1}
     open_kinds = {}
+    follower_ids = {data['points'][seq].id for seq in data.get('followers', {}) if seq in data['points']}
     for c in conn.execute(select(conflicts.c.id, conflicts.c.object_id, conflicts.c.kind).where(
             conflicts.c.version_id == v.id, conflicts.c.object_type == 'POINT', conflicts.c.state == 'OPEN')):
         point = next((p for p in data['points'].values() if p.id == c.object_id), None)
         if c.kind in counted and point is not None:
-            if not counted[c.kind](len(plan_candidates(data['candidates'].get(point.id, [])))):
+            if point.id in follower_ids:
+                # A same-place stop takes its leader's position; its own candidate count says nothing.
+                conn.execute(conflicts.update().where(conflicts.c.id == c.id).values(
+                    state='SUPERSEDED', resolution='same_place', resolved_at=now))
+            elif not counted[c.kind](len(plan_candidates(data['candidates'].get(point.id, [])))):
                 conn.execute(conflicts.update().where(conflicts.c.id == c.id).values(
                     state='SUPERSEDED', resolution='candidate_count_changed', resolved_at=now))
             continue
         open_kinds.setdefault(c.object_id, set()).add(c.kind)
     current = {p.id: p for p in conn.execute(select(version_points).where(version_points.c.version_id == v.id))}
-    for point in data['points'].values():
-        auto = point_auto(current[point.id], data['candidates'].get(point.id, []), open_kinds.get(point.id, ()))
+    followers = data.get('followers', {})
+    # Leaders first (lower stop numbers), so a follower is judged from its leader's fresh result.
+    for seq in sorted(data['points']):
+        point = data['points'][seq]
+        own = point_hash(data['candidates'].get(point.id, []))
+        if seq in followers and followers[seq] in data['points']:
+            leader = conn.execute(select(version_points).where(
+                version_points.c.id == data['points'][followers[seq]].id)).one()
+            auto = follower_auto(followers[seq], leader)
+            input_hash = follower_hash(own, leader)
+        else:
+            auto = point_auto(current[point.id], data['candidates'].get(point.id, []), open_kinds.get(point.id, ()))
+            input_hash = own
         position = auto.get('position') if auto['state'] == 'NORMAL' else None
         conn.execute(version_points.update().where(version_points.c.id == point.id).values(
             auto_state=auto['state'], auto_lon=position[0] if position else None,
             auto_lat=position[1] if position else None, auto_detail_json=json.dumps(auto),
-            auto_rule=f'{POINT_RULE}/{ALGORITHM}', auto_input_hash=point_hash(data['candidates'].get(point.id, [])),
-            auto_checked_at=now))
+            auto_rule=f'{POINT_RULE}/{ALGORITHM}', auto_input_hash=input_hash, auto_checked_at=now))
+
+
+def follower_auto(leader_seq, leader):
+    """A stop at the same place as the stop before it follows that stop: normal once the leader is settled."""
+    detail = dict(reason='same_place', same_place_as=leader_seq)
+    if leader.location_state == 'CONFIRMED' and leader.selected_lon is not None:
+        return dict(detail, state='NORMAL', position=[leader.selected_lon, leader.selected_lat], leader='confirmed')
+    if leader.selected_lon is None and leader.auto_state == 'NORMAL' and leader.auto_lon is not None:
+        return dict(detail, state='NORMAL', position=[leader.auto_lon, leader.auto_lat], leader='automatic')
+    return dict(detail, state='REVIEW', reason='same_place_leader_open')
 
 
 def run_once(engine, roads_factory, network=None):

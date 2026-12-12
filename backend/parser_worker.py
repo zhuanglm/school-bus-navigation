@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import sys
 
@@ -44,7 +45,7 @@ def parse_preview(path, configs=None, trace=None):
     for run in parsed['runs']:
         needed = ['h_stops', 'h_riders', 'h_distance', 'h_start', 'h_end']
         # Keep an incomplete Run visible without dropping healthy siblings.
-        if any(k not in run for k in needed):
+        if any(run.get(k) is None for k in needed):
             runs.append(dict(run=run['run'], status='parse_failed',
                              error='incomplete_header', stops=[], steps=[]))
             continue
@@ -65,9 +66,27 @@ def parse_preview(path, configs=None, trace=None):
                 step['between_stops'] = [before, after]
         run.update(status='needs_review', parser_issue_count=issue_count, checks=checks)
         runs.append(run)
+    header = route_fallback(parsed['header'], runs)
     return dict(schema_version='preview-0.1', status='needs_review', format=parser_engine.format_info(cfg),
-                navigation_ready=False, header=parsed['header'], generated=parsed['generated'],
+                navigation_ready=False, header=header, generated=parsed['generated'],
                 document_warning_count=len(parsed['warnings']), runs=runs)
+
+
+ROUTE_IN_DESCRIPTION = re.compile(r'\b(V\d{1,4})\b')
+
+
+def route_fallback(header, runs):
+    """The route number when the page header has none: the one every Run description names ("V06 VOYAGEUR ...").
+
+    Only a single number that all described Runs agree on is used, marked route_source=run_description.
+    Otherwise the route stays empty and the upload page asks the person (route_source=manual at save).
+    """
+    if header.get('route'):
+        return header
+    found = {m for r in runs if r.get('description') for m in ROUTE_IN_DESCRIPTION.findall(r['description'])}
+    if len(found) == 1:
+        return dict(header, route=found.pop(), route_source='run_description')
+    return header
 
 
 def diff_paths(old, new, path=''):

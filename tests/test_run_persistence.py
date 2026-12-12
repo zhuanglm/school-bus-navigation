@@ -229,7 +229,8 @@ class CandidateImportTest(StorageCase, unittest.TestCase):
                       map=dict(status='map_reference_only', reference_coordinates=[-75.73, 45.43]))]
         steps = [dict(kind='stop', seq=1, step_seq=1), dict(kind='move', action='Turn Left', road='B ST', dir='N',
                  dist='0.2 km', dist_m=200.0, step_seq=2, between_stops=[1, 2]), dict(kind='stop', seq=2, step_seq=3),
-                 dict(kind='stop', seq=3, step_seq=4)]
+                 dict(kind='move', action='Continue', road='D ST', dir='N', dist='0.3 km', dist_m=300.0, step_seq=4,
+                      between_stops=[2, 3]), dict(kind='stop', seq=3, step_seq=5)]
         run = dict(run='TST.001', description='AM TEST', stops=stops, steps=steps, checks=dict(ok=True, issues=[]),
                    map=dict(segments=[dict(from_stop=1, to_stop=2, status='road_order_candidate',
                                            coordinates=[[-75.70, 45.40], [-75.71, 45.41]], turns_verified=False)]))

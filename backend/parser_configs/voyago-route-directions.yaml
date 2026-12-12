@@ -23,7 +23,9 @@ page:
 
 lines:                             # whole-line rules, first match wins
   - {startswith: "Route Directions", do: skip}
-  - {regex: '^Route: (?P<route>V\d+)$', do: header}
+  # Header fields are picked out by "Key: value" anywhere on the line, never by the whole line: the same
+  # page header may read "Route: V44" or "Route: V06 Run: ASE.109" (a one-Run print).
+  - {startswith: "Route:", do: header, search: {route: 'Route:\s*(\S+)'}}
   - {regex: '^Generated: (?P<generated>.+?) (\d+) of (\d+)$', do: generated}
   - startswith: "Driver:"
     do: header
@@ -31,10 +33,12 @@ lines:                             # whole-line rules, first match wins
   - {startswith: "Description:", run: absent, do: header, rest_as: description}
   - {startswith: "Schools:", run: absent, do: header, rest_as: schools}
   - {contains: "= Met at Bus", do: legend}
-  - {regex: '^Run: (?P<run>\S+)\s+Description: (?P<description>.*?)\s+Frequency: (?P<frequency>\S+)$', do: start_run}
-  - regex: '^Riders: (?P<h_riders>\d+) Stops: (?P<h_stops>\d+) Start Time: (?P<h_start>\S+ [AP]M)\s+End Time: (?P<h_end>\S+ [AP]M) \((?P<h_minutes>[\d.]+) min\)\s+Distance: (?P<h_distance>[\d.]+ k?m)$'
+  - {regex: '^Run: (?P<run>\S+)(?:\s+Description: (?P<description>.*?))?(?:\s+Frequency: (?P<frequency>\S+))?$', do: start_run}
+  - startswith: "Riders:"
     run: present
     do: run
+    search: {h_riders: 'Riders:\s*(\d+)', h_stops: 'Stops:\s*(\d+)', h_start: 'Start Time:\s*(\d+:\d+ [AP]M)',
+             h_end: 'End Time:\s*(\d+:\d+ [AP]M)', h_minutes: '\(([\d.]+) min\)', h_distance: 'Distance:\s*([\d.]+ k?m)'}
     types: {h_riders: int, h_stops: int, h_minutes: float}
   - {startswith: "Schools:", run: present, do: run, rest_as: schools}
   - {startswith: "Time Action Description", do: skip}

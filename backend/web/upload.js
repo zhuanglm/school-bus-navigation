@@ -16,7 +16,7 @@ zh:{title:'上传路书',step_org:'运输局 · 公司',step_vehicle:'选择车�
  result_title:(route,n)=>`${route?`线路 ${route} · `:''}拆出 ${n} 个 Run`,generated:d=>`PDF 生成于 ${d}`,
  m_runs:'Run',m_stops:'站点',m_riders:'学生',
  unsaved:n=>n?`还有 ${n} 个 Run 尚未保存。保存前只是临时预览，约 30 分钟后或服务器重启后失效。`:'这份 PDF 的 Run 都已处理。',
- operator_unrecognized:'PDF 中未识别到运营方，需要管理员确认归属。',map_failed:'地图候选生成失败，解析结果仍可核对和保存。',
+ route_missing:'PDF 中没有识别出线路号。请填写（例如 V06），保存时使用；这个 PDF 的所有 Run 共用。',route_label:'线路号',route_ok:'确定',route_set:r=>`线路号：${r}（手动填写）`,route_change:'修改',st_needs_route:'请先填写线路号',route_first:'先在上方填写线路号，再比对和保存。',route_required:'请先填写线路号。',invalid_route:'线路号只能包含字母、数字、点和横线。',operator_unrecognized:'PDF 中未识别到运营方，需要管理员确认归属。',map_failed:'地图候选生成失败，解析结果仍可核对和保存。',
  st_checking:'正在比对已有线路…',st_new:'新线路 · 未保存',st_same:'已有线路 · 内容相同',st_changed:'已有线路 · 有变化',st_saved:'已保存草稿',st_frozen:'已批准 · 内容相同',st_kept:'已保留原有',st_failed:'解析失败',st_error:'比对失败',
  stops_n:n=>`${n} 站`,riders_n:n=>`${n} 名学生`,met:(jk,sk,o)=>`需接车 JK ${jk} · SK ${sk}${o?` · 其他 ${o}`:''}`,located:(a,b)=>`地图已定位 ${a}/${b} 站`,checks_ok:'路书数字核对通过',checks_bad:n=>`路书核对有 ${n} 项提示`,
  stop_list:n=>`查看站点（${n}）`,run_vehicle:'本 Run 车型',vehicle_unsaved:'仅在本次预览中修改，保存时生效。',
@@ -46,7 +46,7 @@ en:{title:'Upload route book',step_org:'Authority · company',step_vehicle:'Sele
  result_title:(route,n)=>`${route?`Route ${route} · `:''}${n} run${n===1?'':'s'} found`,generated:d=>`PDF generated ${d}`,
  m_runs:'Runs',m_stops:'Stops',m_riders:'Students',
  unsaved:n=>n?`${n} run${n===1?' is':'s are'} not saved yet. Until saved this is a temporary preview that expires after about 30 minutes or a server restart.`:'Every run in this PDF has been handled.',
- operator_unrecognized:'No operator found in the PDF; an administrator must confirm ownership.',map_failed:'Map candidates could not be generated; parsed data can still be checked and saved.',
+ route_missing:'No route number was found in the PDF. Enter it (e.g. V06); it is used when saving, for every run in this PDF.',route_label:'Route',route_ok:'OK',route_set:r=>`Route: ${r} (entered by hand)`,route_change:'Change',st_needs_route:'Enter the route number first',route_first:'Enter the route number above, then compare and save.',route_required:'Enter the route number first.',invalid_route:'A route number may only contain letters, digits, dots and dashes.',operator_unrecognized:'No operator found in the PDF; an administrator must confirm ownership.',map_failed:'Map candidates could not be generated; parsed data can still be checked and saved.',
  st_checking:'Comparing with saved routes…',st_new:'New route · not saved',st_same:'Existing route · same content',st_changed:'Existing route · changed',st_saved:'Draft saved',st_frozen:'Approved · same content',st_kept:'Original kept',st_failed:'Parse failed',st_error:'Comparison failed',
  stops_n:n=>`${n} stops`,riders_n:n=>`${n} students`,met:(jk,sk,o)=>`Met at bus JK ${jk} · SK ${sk}${o?` · other ${o}`:''}`,located:(a,b)=>`${a}/${b} stops located on map`,checks_ok:'Route book totals check out',checks_bad:n=>`${n} route book check note${n===1?'':'s'}`,
  stop_list:n=>`Show stops (${n})`,run_vehicle:'Vehicle for this run',vehicle_unsaved:'Changed in this preview; applied when saved.',
@@ -76,7 +76,7 @@ fr:{title:'Importer une feuille de route',step_org:'Organisme · entreprise',ste
  result_title:(route,n)=>`${route?`Circuit ${route} · `:''}${n} trajet${n===1?'':'s'} trouvé${n===1?'':'s'}`,generated:d=>`PDF généré le ${d}`,
  m_runs:'Trajets',m_stops:'Arrêts',m_riders:'Élèves',
  unsaved:n=>n?`${n} trajet${n===1?' n’est':'s ne sont'} pas encore enregistré${n===1?'':'s'}. Avant l’enregistrement, il s’agit d’un aperçu temporaire qui expire après environ 30 minutes ou un redémarrage du serveur.`:'Tous les trajets de ce PDF ont été traités.',
- operator_unrecognized:'Aucun transporteur trouvé dans le PDF; un administrateur doit confirmer.',map_failed:'Impossible de générer la carte; les données analysées peuvent quand même être vérifiées et enregistrées.',
+ route_missing:'Aucun numéro de circuit trouvé dans le PDF. Saisissez-le (ex. V06) ; il sert à l’enregistrement de tous les trajets de ce PDF.',route_label:'Circuit',route_ok:'OK',route_set:r=>`Circuit : ${r} (saisi à la main)`,route_change:'Modifier',st_needs_route:'Saisir d’abord le circuit',route_first:'Saisissez le circuit ci-dessus, puis comparez et enregistrez.',route_required:'Saisissez d’abord le numéro de circuit.',invalid_route:'Le circuit ne peut contenir que lettres, chiffres, points et tirets.',operator_unrecognized:'Aucun transporteur trouvé dans le PDF; un administrateur doit confirmer.',map_failed:'Impossible de générer la carte; les données analysées peuvent quand même être vérifiées et enregistrées.',
  st_checking:'Comparaison avec les trajets enregistrés…',st_new:'Nouveau trajet · non enregistré',st_same:'Trajet existant · identique',st_changed:'Trajet existant · modifié',st_saved:'Brouillon enregistré',st_frozen:'Approuvé · identique',st_kept:'Version conservée',st_failed:'Échec de l’analyse',st_error:'Échec de la comparaison',
  stops_n:n=>`${n} arrêts`,riders_n:n=>`${n} élèves`,met:(jk,sk,o)=>`Accueil au bus JK ${jk} · SK ${sk}${o?` · autres ${o}`:''}`,located:(a,b)=>`${a}/${b} arrêts localisés sur la carte`,checks_ok:'Totaux de la feuille vérifiés',checks_bad:n=>`${n} remarque${n===1?'':'s'} de vérification`,
  stop_list:n=>`Voir les arrêts (${n})`,run_vehicle:'Véhicule de ce trajet',vehicle_unsaved:'Modifié dans cet aperçu; appliqué à l’enregistrement.',
@@ -135,7 +135,8 @@ const vehicleName=(body,wc)=>`${W()[body]||body}${wc===true?` · ♿ ${W().wc_ye
 const UPLOAD_KEY='school-nav-upload',UPLOAD_TTL=30*60*1000;
 function readUpload(){try{return JSON.parse(sessionStorage.getItem(UPLOAD_KEY)||'null');}catch(e){return null;}}
 function forgetUpload(){try{sessionStorage.removeItem(UPLOAD_KEY);}catch(e){}}
-function rememberUpload(){if(!currentJob)return;try{sessionStorage.setItem(UPLOAD_KEY,JSON.stringify({id:currentJob.id,token:currentJob.token,created:uploadStarted,selected:0,file:fileLabel,
+const needsRoute=()=>!!data&&!data.header?.route&&!data._route;
+function rememberUpload(){if(!currentJob)return;try{sessionStorage.setItem(UPLOAD_KEY,JSON.stringify({id:currentJob.id,token:currentJob.token,created:uploadStarted,selected:0,file:fileLabel,route:data?._route||null,
  runs:(data?.runs||[]).map(r=>({vehicle:r.vehicle?.source==='run_override'?{body_group:r.vehicle.body_group,wheelchair_accessible:r.vehicle.wheelchair_accessible}:null,saved:r._saved||null,frozen:!!r._frozen,kept:r._state==='kept'}))}));}catch(e){}}
 const versionLink=id=>'/school-nav/version?id='+encodeURIComponent(id)+'&from=upload';
 
@@ -246,12 +247,28 @@ function render(){if(!data)return;const runs=data.runs,M=W();
  const metrics=$('#metrics');metrics.replaceChildren();
  [[runs.length,M.m_runs],[sum(runs,r=>r.stops?.length),M.m_stops],[sum(runs,r=>r.stops?sum(r.stops,s=>s.student_summary?.total):0),M.m_riders]].forEach(([n,l])=>{const b=el('div',undefined,'metric');b.append(el('strong',String(n)),el('span',l));metrics.append(b);});
  const notes=$('#result-notes');notes.replaceChildren();const ctx=data.upload_context;
+ if(!data.header?.route)notes.append(routeBox());
  if(ctx&&ctx.operator_check!=='match')notes.append(el('p',M.operator_unrecognized,'inline-warn'));
  if(data.map_error)notes.append(el('p',M.map_failed,'inline-warn'));
  const n=unsavedCount();$('#unsaved-note').textContent=M.unsaved(n);$('#unsaved-note').classList.toggle('done-note',!n);
  $('#run-list').replaceChildren(...runs.map(runCard));rememberUpload();}
 
-const BADGE={checking:['info','st_checking'],new:['new','st_new'],same:['active','st_same'],changed:['draft','st_changed'],saved:['active','st_saved'],frozen:['active','st_frozen'],kept:['muted','st_kept'],failed:['error','st_failed'],error:['error','st_error']};
+// No route number in the PDF: the person types it once for this upload; the server records it as entered by hand.
+function routeBox(){const M=W(),box=el('div',undefined,'route-box');
+ if(data._route&&!data._editRoute){const change=el('button',M.route_change,'btn btn-outline');change.type='button';
+  change.disabled=data.runs.some(r=>['saved','frozen','kept'].includes(r._state));
+  change.onclick=()=>{data._editRoute=true;render();};box.append(el('p',M.route_set(data._route),'inline-ok'),change);return box;}
+ const input=el('input');input.type='text';input.maxLength=16;input.placeholder='V06';input.value=data._route||'';input.setAttribute('aria-label',M.route_label);
+ const ok=el('button',M.route_ok,'btn btn-primary'),msg=el('p','','inline-error');ok.type='button';
+ const apply=()=>{const v=input.value.replace(/\s+/g,'').toUpperCase();
+  if(!/^[A-Z0-9][A-Z0-9.-]{0,15}$/.test(v)){msg.textContent=M.invalid_route;return;}
+  data._route=v;data._editRoute=false;data.runs.forEach(r=>{r._saveKey=null;r._decisionKey=null;});rememberUpload();
+  Promise.all(data.runs.filter(r=>['needs_route','new','changed','same','error','checking'].includes(r._state)).map(compareRun));};
+ ok.onclick=apply;input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();apply();}};
+ const row=el('div',undefined,'pair');row.append(input,ok);
+ box.append(el('p',M.route_missing,'inline-warn'),el('span',M.route_label,'field-label'),row,msg);return box;}
+
+const BADGE={needs_route:['draft','st_needs_route'],checking:['info','st_checking'],new:['new','st_new'],same:['active','st_same'],changed:['draft','st_changed'],saved:['active','st_saved'],frozen:['active','st_frozen'],kept:['muted','st_kept'],failed:['error','st_failed'],error:['error','st_error']};
 function runCard(r){const M=W(),card=el('article',undefined,'run-card upload-run'),[tone,label]=BADGE[r._state]||BADGE.checking;card.dataset.state=r._state;
  const head=el('div',undefined,'card-head'),left=el('div'),title=el('div',undefined,'run-title');title.append(el('h2',r.run||'—'));
  left.append(title,el('p',[r.description,r.frequency].filter(Boolean).join(' · ')||'—','school-name'));
@@ -280,6 +297,7 @@ function vehicleRow(r){const M=W(),row=el('div',undefined,'run-vehicle'),body=el
 
 function actionBox(r){const M=W(),box=el('div',undefined,'run-action');
  if(r._state==='checking')return box;
+ if(r._state==='needs_route'){box.append(el('p',M.route_first,'hint'));return box;}
  if(r._state==='error'){const b=el('button',M.retry_compare,'btn btn-outline btn-block');b.type='button';b.onclick=()=>compareRun(r);box.append(el('p',t(r._error&&Object.hasOwn(M,r._error)?r._error:'compare_failed'),'inline-error'),b);return box;}
  if(r._state==='kept'){box.append(el('p',M.kept,'hint'));return box;}
  if(r._state==='saved'||r._state==='frozen'||r._state==='same'){if(r._msg)box.append(el('p',t(r._msg),'inline-ok'));const a=el('a',r._frozen?M.open_approved:M.open_saved,'btn btn-primary btn-block');a.href=versionLink(r._saved);box.append(a);return box;}
@@ -318,7 +336,7 @@ async function saveRun(r,decision,buttons,msg){if(!currentJob)return;buttons.for
  const keyName=decision?'_decisionKey':'_saveKey';r[keyName]=r[keyName]||crypto.randomUUID();
  try{const index=data.runs.indexOf(r),res=await fetch(`/school-nav/api/jobs/${encodeURIComponent(currentJob.id)}/runs/${index}/save`,{method:'POST',
    headers:{'Content-Type':'application/json','X-Job-Token':currentJob.token,'Idempotency-Key':r[keyName]},
-   body:JSON.stringify({body_group:r.vehicle.body_group,wheelchair_accessible:r.vehicle.wheelchair_accessible,decision,baseline_version_id:decision?r._diff.baseline_version_id:undefined})});
+   body:JSON.stringify({body_group:r.vehicle.body_group,wheelchair_accessible:r.vehicle.wheelchair_accessible,decision,baseline_version_id:decision?r._diff.baseline_version_id:undefined,route:data._route||undefined})});
   if(res.status===401)return toLogin();const body=await res.json().catch(()=>({}));if(!res.ok)throw new Error(body.error);
   r._msgError=false;
   if(body.outcome==='NEEDS_DECISION'&&body.baseline_changed){  // never act on a baseline the person has not seen
@@ -333,10 +351,11 @@ async function saveRun(r,decision,buttons,msg){if(!currentJob)return;buttons.for
  catch(e){msg.textContent=t(e.message&&Object.hasOwn(W(),e.message)?e.message:'save_failed');msg.className='inline-error';buttons.forEach(b=>b.disabled=false);}}
 
 async function compareRun(r){const job=currentJob;if(!job||r._state==='failed')return;
+ if(needsRoute()){r._state='needs_route';render();return;}  // the server files a Run under its route number
  const savedHere=r._state==='saved'?r._saved:null;r._state='checking';render();
  try{const index=data.runs.indexOf(r),res=await fetch(`/school-nav/api/jobs/${encodeURIComponent(job.id)}/runs/${index}/compare`,{method:'POST',
    headers:{'Content-Type':'application/json','X-Job-Token':job.token,'Idempotency-Key':crypto.randomUUID()},
-   body:JSON.stringify({body_group:r.vehicle?.body_group,wheelchair_accessible:r.vehicle?.wheelchair_accessible})});
+   body:JSON.stringify({body_group:r.vehicle?.body_group,wheelchair_accessible:r.vehicle?.wheelchair_accessible,route:data._route||undefined})});
   if(res.status===401)return toLogin();const body=await res.json().catch(()=>({}));if(!res.ok)throw new Error(body.error);
   if(currentJob!==job)return;
   if(body.outcome==='NEEDS_DECISION'){r._state='changed';r._diff=body.differences;}
@@ -358,7 +377,7 @@ async function restoreUpload(){const saved=readUpload();if(!saved||data||busy)re
   if(!job.result?.runs){  // still parsing: show the progress and keep waiting
    busy=true;stage=job.status==='queued'?'queued':job.status||'parsing';runsFound=job.runs_found||null;phase('progress');renderProgress();
    try{await waitForJob(currentJob);}catch(e){currentJob=null;data=null;fail(e.message||'error');}finally{busy=false;$('#submit').disabled=!orgContext;}return;}
-  data=job.result;
+  data=job.result;data._route=saved.route||null;
   data.runs.forEach((r,i)=>{const s=(saved.runs||[])[i]||{};
    if(s.vehicle&&r.vehicle)Object.assign(r.vehicle,s.vehicle,{source:'run_override'});
    if(r.status==='parse_failed')r._state='failed';

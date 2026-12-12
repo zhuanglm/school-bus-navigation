@@ -55,9 +55,11 @@ def check(d):
         # 学校站按站名关键词判断：已知局限，正式版改为按版式位置和学校代码判断
         sch = [s for s in stops if 'ACC' in s['name'] or 'SCHOOL' in s['name']]
         home = [s for s in stops if s not in sch]
-        for s in sch:
-            if s['load'] != r['h_riders']:
-                iss.append(f"school stop #{s['seq']} load {s['load']} != Riders {r['h_riders']}")
+        # A Run may serve several schools (a high school and its intermediate wing, one stop each):
+        # together the school stops carry every rider.
+        sch_load = sum(s['load'] or 0 for s in sch)
+        if sch and sch_load != r['h_riders']:
+            iss.append(f"school stops load {sch_load} != Riders {r['h_riders']}")
         tot = sum(s['load'] or 0 for s in home)
         if tot != r['h_riders']:
             iss.append(f"sum home-stop loads {tot} != Riders {r['h_riders']}")

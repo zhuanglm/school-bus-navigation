@@ -3,7 +3,8 @@ from io import BytesIO
 from reportlab.pdfgen.canvas import Canvas
 
 
-def demo_pdf():
+def demo_pdf(same_place=False):
+    """same_place: the school stop is followed, with no driving step between, by a second school (PRD 7.4.5)."""
     stream = BytesIO()
     c = Canvas(stream, pagesize=(612, 792), invariant=1)
     y = 760
@@ -31,17 +32,23 @@ def demo_pdf():
     for code, start, end, desc in [('SYN.001', '7:00 AM', '7:01 AM', 'AM'),
                                    ('SYN.101', '3:00 PM', '3:01 PM', 'PM')]:
         line(f'Run: {code} Description: {desc} DEMO Frequency: MTWRF')
-        line(f'Riders: 1 Stops: 2 Start Time: {start} End Time: {end} (1 min) Distance: 0.1 km')
+        riders, stops = (2, 3) if same_place else (1, 2)
+        line(f'Riders: {riders} Stops: {stops} Start Time: {start} End Time: {end} (1 min) Distance: 0.1 km')
         line('Schools: DEMO SCHOOL (SYN)')
         line('Time Action Description (Load)(Crossing) Dir Distance')
         row(start, 'Start', 'EXAMPLE RD', 'NE', '0 m')
-        row(start, 'Stop 1', '1 EXAMPLE RD (1)', '', '0 m', True)
+        row(start, 'Stop 1', f'1 EXAMPLE RD ({riders})', '', '0 m', True)
         text('SYN:', 10); text('JK', 85); text('Example, Fictional*', 146)
         y -= 15
+        if same_place:
+            text('SYN:', 10); text('SK', 85); text('Sample, Second', 146)
+            y -= 15
         text('SYNTHETIC SAMPLE ONLY', 146)
         y -= 15
         row(start, 'Continue', 'EXAMPLE RD', 'NE', '100 m')
         row(end, 'Stop 2', 'DEMO SCHOOL ACC (1)', '', '0 m', True)
+        if same_place:
+            row(end, 'Stop 3', 'SECOND SCHOOL ACC (1)', '', '0 m', True)
         row(end, 'End', 'EXAMPLE RD', '', '0 m')
         y -= 15
     line('* = Met at Bus, ^ = Bus Patroller')

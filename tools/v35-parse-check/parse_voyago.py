@@ -68,9 +68,9 @@ def parse(path):
         for pn, page in enumerate(pdf.pages, 1):
             for ln in lines_of(page):
                 t = ln['text']; ws = ln['words']
-                if t.startswith('Route Directions') or re.match(r'^Route: V\d+$', t): 
-                    if t.startswith('Route:'): doc['header']['route'] = t.split(':')[1].strip()
-                    continue
+                if t.startswith('Route Directions'): continue
+                if t.startswith('Route:'):  # "Route: V44" or "Route: V06 Run: ASE.109"
+                    doc['header']['route'] = re.search(r'Route:\s*(\S+)', t).group(1); continue
                 m = re.match(r'^Generated: (.+?) (\d+) of (\d+)$', t)
                 if m: doc['generated'].add(m.group(1)); continue
                 if t.startswith('Driver:'):
@@ -80,13 +80,16 @@ def parse(path):
                 if run is None and t.startswith('Description:'): doc['header']['description']=t[12:].strip(); continue
                 if run is None and t.startswith('Schools:'): doc['header']['schools']=t[8:].strip(); continue
                 if '= Met at Bus' in t: doc['legend'] = t; continue
-                m = re.match(r'^Run: (\S+)\s+Description: (.*?)\s+Frequency: (\S+)$', t)
+                m = re.match(r'^Run: (\S+)(?:\s+Description: (.*?))?(?:\s+Frequency: (\S+))?$', t)
                 if m:
                     run = dict(run=m.group(1), description=m.group(2), frequency=m.group(3), page_start=pn, steps=[], stops=[], issues=[])
                     doc['runs'].append(run); last_row=None; last_student=None; continue
-                m = re.match(r'^Riders: (\d+) Stops: (\d+) Start Time: (\S+ [AP]M)\s+End Time: (\S+ [AP]M) \(([\d.]+) min\)\s+Distance: ([\d.]+ k?m)$', t)
-                if m and run:
-                    run.update(h_riders=int(m.group(1)), h_stops=int(m.group(2)), h_start=m.group(3), h_end=m.group(4), h_minutes=float(m.group(5)), h_distance=m.group(6)); continue
+                if run and t.startswith('Riders:'):  # each field by its key, in any order
+                    def field(p, typ=str):
+                        mm = re.search(p, t); return typ(mm.group(1)) if mm else None
+                    run.update(h_riders=field(r'Riders:\s*(\d+)', int), h_stops=field(r'Stops:\s*(\d+)', int),
+                               h_start=field(r'Start Time:\s*(\d+:\d+ [AP]M)'), h_end=field(r'End Time:\s*(\d+:\d+ [AP]M)'),
+                               h_minutes=field(r'\(([\d.]+) min\)', float), h_distance=field(r'Distance:\s*([\d.]+ k?m)')); continue
                 if run and t.startswith('Schools:'): run['schools']=t[8:].strip(); continue
                 if t.startswith('Time Action Description'): continue
                 if run is None: doc['warnings'].append(f'p{pn} unhandled pre-run line: {t[:60]}'); continue

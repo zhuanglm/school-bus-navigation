@@ -1083,12 +1083,23 @@ class RoadMap:
         self.infer_missing_stops(run,positions)
         self.infer_school_from_whole_approach(run,positions)
         self.infer_school_from_whole_departure(run,positions)
+        # Same place (PRD 7.4.5): a stop with no move since the stop before it is where that stop is.
+        from .route_pipeline import same_place
+        by_seq={stop['seq']:stop for stop in run['stops']}
+        for follower,leader in same_place(steps).items():
+            if follower in by_seq and leader in by_seq:
+                by_seq[follower]['map']=dict(by_seq[leader]['map'],same_place_as=leader)
         segments=[]
         for left,right in zip(run['stops'],run['stops'][1:]):
             segment=dict(from_stop=left['seq'],to_stop=right['seq'],status='unresolved')
             segments.append(segment)
             a=left['map'];b=right['map']
             moves=[s for s in steps[positions[left['seq']]+1:positions[right['seq']]] if s['kind']=='move']
+            if not moves and b.get('same_place_as') is not None:
+                # The bus does not move: a zero-length leg, nothing to route or check.
+                segment.update(status='same_place',distance_m=0,road_sequence=[],per_road=[])
+                if a.get('coordinates'):segment['coordinates']=[a['coordinates'],a['coordinates']]
+                continue
             allowed=[];missing=False
             for move in moves:
                 road=self.road(move.get('road',''))
